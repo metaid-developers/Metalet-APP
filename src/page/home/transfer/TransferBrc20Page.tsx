@@ -19,8 +19,10 @@ import {
   RoundSimButton,
   RoundSimButtonFlee,
   TitleBar,
+  ToastView,
   VerifyModal,
 } from "@/constant/Widget";
+import { isValidBtcAddress } from "@/wallet/btcSendEngine";
 import { FeedBean, FeedBtcObject } from "@/types/btcfeed";
 import { useData } from "@/hooks/MyProvider";
 import { inputNormalBgColor, themeColor } from "@/constant/Constants";
@@ -105,7 +107,19 @@ export default function TransferBrc20Page({ route }) {
   }
 
   async function sendBRC20() {
+    const cleanAddress = inputAddress.trim();
+    const feeRateNum = parseFloat(feed);
+    if (!cleanAddress || !isValidBtcAddress(cleanAddress, metaletWallet.currentBtcWallet.getNetwork())) {
+      ToastView({ text: t("c_invalid_address"), type: "error" });
+      return;
+    }
+    if (!Number.isFinite(feeRateNum) || feeRateNum < 1) {
+      ToastView({ text: t("c_invalid_fee_rate"), type: "error" });
+      return;
+    }
+
     try {
+      setIsShowLoading(true);
       const needRawTx =
         metaletWallet.currentBtcWallet.getScriptType() === ScriptType.P2PKH;
       const utxo = await getInscriptionUtxo(
@@ -113,33 +127,28 @@ export default function TransferBrc20Page({ route }) {
         needRawTx
       );
       const utxos = await getBtcUtxos(btcAddress, needRawTx);
-      // const { fee, rawTx, cost } = metaletWallet.currentBtcWallet.sendBRC20(
-      //   inputAddress,
-      //   [utxo],
-      //   parseFloat(feed),
-      //   utxos
-      // );
 
       const { fee, rawTx: _rawTx } = metaletWallet.currentBtcWallet!.signTx(
         SignType.Transfer,
         {
-          recipient: inputAddress,
+          recipient: cleanAddress,
           transferUTXOs: [utxo],
-          feeRate: parseFloat(feed)!,
+          feeRate: feeRateNum,
           utxos,
         }
       );
 
       if (_rawTx) {
-        console.log("rawTx", _rawTx);
-        setfee(parseToSpace(fee.toString()));
-        //TODO
-        // settotal(parseToSpace(cost.toString()));
+        const feeBtc = parseToSpace(fee.toString());
+        setfee(feeBtc);
+        settotal(feeBtc);
         setRawTx(_rawTx);
         setConfirmDailogState(true);
       }
-    } catch (e) {
-      console.log(e);
+    } catch (e: any) {
+      ToastView({ text: e?.message || String(e), type: "error" });
+    } finally {
+      setIsShowLoading(false);
     }
   }
 
@@ -440,8 +449,13 @@ export default function TransferBrc20Page({ route }) {
               </TouchableWithoutFeedback>
 
               <TouchableWithoutFeedback
-                onPress={async () => {
-                  setFeed(feedReady);
+                onPress={() => {
+                  const parsed = Number(feedReady);
+                  if (!Number.isFinite(parsed) || parsed < 1) {
+                    ToastView({ text: t("c_invalid_fee_rate"), type: "error" });
+                    return;
+                  }
+                  setFeed(String(Math.floor(parsed)));
                   setIsShowFeed(false);
                 }}
               >
@@ -658,23 +672,28 @@ export default function TransferBrc20Page({ route }) {
             //     },
             //   });
 
-            //   broadcast
-            const { code, message, processingTime, data } =
-              await broadcastBtc(rawTx);
-            if (data) {
+            try {
+              setIsShowLoading(true);
+              const { message, data } = await broadcastBtc(rawTx!);
+              if (data) {
+                await addMetaletSafeUtxo(rawTx!, data);
+                updateNeedRefreshHome(getRandomID());
+                navigate("SendSuccessPage", {
+                  result: {
+                    address: inputAddress.trim(),
+                    txid: data,
+                    chain: "btc",
+                    amount: tokenTransfer.amount,
+                    symbol: tokenTransfer.ticker,
+                  },
+                });
+              } else {
+                ToastView({ text: message || t("c_broadcast_failed"), type: "error" });
+              }
+            } catch (err: any) {
+              ToastView({ text: err?.message || t("c_broadcast_failed"), type: "error" });
+            } finally {
               setIsShowLoading(false);
-              updateNeedRefreshHome(getRandomID());
-              navigate("SendSuccessPage", {
-                result: {
-                  address: inputAddress,
-                  txid: data,
-                  chain: "btc",
-                  amount: tokenTransfer.amount,
-                  symbol: tokenTransfer.ticker,
-                },
-              });
-
-              addMetaletSafeUtxo(rawTx, data);
             }
           }}
         />

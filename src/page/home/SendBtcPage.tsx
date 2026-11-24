@@ -4,13 +4,14 @@ import {
   Image,
   TextInput,
   TouchableWithoutFeedback,
+  TouchableOpacity,
   Modal,
   Keyboard,
-  KeyboardAvoidingView,
   Platform,
 } from "react-native";
-import React, { useEffect, useRef, useState, useTransition } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { SafeAreaView } from "react-native-safe-area-context";
+import * as bitcoin from "bitcoinjs-lib";
 import {
   LoadingModal,
   LoadingNoticeModal,
@@ -20,7 +21,6 @@ import {
   TitleBar,
   ToastView,
   VerifyModal,
-  styles,
 } from "../../constant/Widget";
 import {
   grayNormalColor,
@@ -35,38 +35,67 @@ import {
 } from "../../api/metaletservice";
 import { Data, RootBtcBalanceObject } from "../../bean/BtcBalanceBean";
 import { useData } from "../../hooks/MyProvider";
-import { Utxo, UtxoBean } from "../../types/utxoBean";
-import {
-  AddressType,
-  ScriptType,
-  SignType,
-} from "@metalet/utxo-wallet-service";
-import { getBtcUtxos } from "../../queries/utxos";
-import { broadcastBTCTx } from "../../queries/transaction";
+import { ScriptType } from "@metalet/utxo-wallet-service";
+import { getBtcUtxos, UTXO } from "../../queries/utxos";
+import { fetchBtcTxHex } from "../../queries/transaction";
 import { navigate } from "../../base/NavigationService";
 import { addMetaletSafeUtxo, getCurrentBtcWallet } from "../../wallet/wallet";
 import { getRandomID, parseToSat, parseToSpace } from "../../utils/WalletUtils";
+import { removeTrailingZeros } from "../../utils/StringUtils";
 import { wallet_mode_cold } from "@/utils/AsyncStorageUtil";
-import { BtcHotWallet } from "@metalet/utxo-wallet-sdk";
 import { useTranslation } from "react-i18next";
+import {
+  BTC_MIN_SPENDABLE_SATS,
+  BtcInsufficientFundsError,
+  buildAndSignBtcSend,
+  calculateMaxBtcSend,
+  isValidBtcAddress,
+} from "@/wallet/btcSendEngine";
+
+function formatSatsToBtcDisplay(sats: number): string {
+  if (!Number.isFinite(sats) || sats <= 0) return "0";
+  return removeTrailingZeros(parseToSpace(Math.floor(sats).toString()));
+}
+
+function normalizeScannedBtcInput(raw: string): {
+  address: string;
+  amount?: string;
+} {
+  const trimmed = (raw || "").trim();
+  if (!trimmed.toLowerCase().startsWith("bitcoin:")) {
+    return { address: trimmed };
+  }
+  const withoutScheme = trimmed.slice(8);
+  const [addrPart, queryPart] = withoutScheme.split("?");
+  let amount: string | undefined;
+  if (queryPart) {
+    const params = new URLSearchParams(queryPart);
+    const amt = params.get("amount");
+    if (amt && /^\d+(\.\d{1,8})?$/.test(amt)) {
+      amount = amt;
+    }
+  }
+  return { address: (addrPart || "").trim(), amount };
+}
 
 export default function SendBtcPage() {
   const [nextBtnColor, setNextBtnColor] = useState("rgba(23, 26, 255, 0.5)");
   const [inputAddress, setInputAddress] = useState("");
   const [inputAmount, setInputAmount] = useState("");
+  const [isMaxMode, setIsMaxMode] = useState(false);
   const [isInputAddressFcous, setIsInputAddressFcous] = useState(false);
   const [isInputAmountFcous, setIsInputAmountFcous] = useState(false);
 
   // 扫描
   const [isScan, setIsScan] = useState(false);
-  //feed
+  // feed
   const [isShowFeed, setIsShowFeed] = useState(false);
   const feedModeSlow = "Slow";
   const feedModeAvg = "Avg";
   const feedModeFast = "Fast";
   const feedModeCustom = "Custom";
   const [feedModeType, setFeedModeType] = useState(feedModeAvg);
-  const textInputRef = useRef(null);
+  const textInputRef = useRef<TextInput | null>(null);
   const [feed, setFeed] = useState("10");
   const [feedReady, setFeedReady] = useState("10");
   const { t } = useTranslation();
@@ -86,159 +115,294 @@ export default function SendBtcPage() {
     desc: "",
   });
 
-  //wallet
-  const { metaletWallet, updateMetaletWallet } = useData();
-  const { btcAddress, updateBtcAddress } = useData();
+  // wallet & spendable UTXOs
+  const { btcAddress } = useData();
   const [btcBalance, setBtcBalance] = useState<Data>({
-    balance: 0.00000546,
+    balance: 0,
     block: {
-      incomeFee: 0.00581438,
-      spendFee: 0.00580892,
+      incomeFee: 0,
+      spendFee: 0,
     },
     mempool: {
       incomeFee: 0,
       spendFee: 0,
     },
     pendingBalance: 0,
-    safeBalance: 0.00000546,
+    safeBalance: 0,
     inscriptionsBalance: 0,
     runesBalance: 0,
     pinsBalance: 0,
   });
-  const [utxoList, setUtxos] = useState<Utxo[]>([]);
-  // const { metaletWallet, updateMetaletWallet } = useData();
+  const [spendableUtxos, setSpendableUtxos] = useState<UTXO[]>([]);
+  const [utxosLoaded, setUtxosLoaded] = useState(false);
+  const [walletScriptType, setWalletScriptType] = useState<ScriptType>(
+    ScriptType.P2WPKH
+  );
+  const [walletNetwork, setWalletNetwork] = useState<bitcoin.Network>(
+    bitcoin.networks.bitcoin
+  );
 
-  //提示
+  // 提示 & 弹窗
   const [isShowNotice, setIsShowNotice] = useState(false);
   const [isShowLoading, setIsShowLoading] = useState(false);
   const [noticeContent, setNoticeContent] = useState("Successful");
   const [confirmDailogState, setConfirmDailogState] = useState(false);
-  const { needRefreshHome, updateNeedRefreshHome } = useData();
+  const { updateNeedRefreshHome } = useData();
 
-  // verfiy
+  // 手动输入超出扣除矿工费后最大金额时的智能引导弹窗
+  const [maxGuideModal, setMaxGuideModal] = useState<{
+    visible: boolean;
+    maxSatoshis: number;
+    estimatedFee: number;
+    spendableSatoshis: number;
+  }>({
+    visible: false,
+    maxSatoshis: 0,
+    estimatedFee: 0,
+    spendableSatoshis: 0,
+  });
+
+  // verify
   const [isShowVerify, setIsShowVerify] = useState(false);
 
-  // commfirn
+  // confirm details
   const [fee1, setfee] = useState("");
   const [total, settotal] = useState("");
   const [rawTx, setRawTx] = useState<string>();
 
-  const [aboutFee, setAboutFee] = useState(3000);
-  const { walletMode, updateWalletMode } = useData();
+  const { walletMode } = useData();
 
   useEffect(() => {
     getFeed();
-    getBtcBalance();
   }, []);
 
-  async function getFeed() {
-    const feedObj: FeedBtcObject = await fetchBtcFeed();
+  useEffect(() => {
+    if (btcAddress) {
+      getBtcBalance();
+      loadSpendableUtxos();
+    }
+  }, [btcAddress]);
 
-    if (feedObj) {
-      let feedList = feedObj.data.list;
-      setSlowFeed(feedList[2]);
-      setAvgFeed(feedList[1]);
-      setFastFeed(feedList[0]);
-      setFeed(feedList[1].feeRate.toString());
-      setFeedReady(feedList[1].feeRate.toString());
+  useEffect(() => {
+    if (inputAddress.trim().length > 0 && inputAmount.trim().length > 0) {
+      setNextBtnColor("rgba(23, 26, 255, 1)");
+    } else {
+      setNextBtnColor("rgba(23, 26, 255, 0.5)");
+    }
+  }, [inputAddress, inputAmount]);
+
+  const numericFeeRate = useMemo(() => {
+    const parsed = Number(feed);
+    return Number.isFinite(parsed) && parsed >= 1 ? parsed : 1;
+  }, [feed]);
+
+  const maxSendPlan = useMemo(() => {
+    return calculateMaxBtcSend({
+      utxos: spendableUtxos,
+      feeRate: numericFeeRate,
+      scriptType: walletScriptType,
+      network: walletNetwork,
+      recipientAddress: inputAddress.trim() || undefined,
+    });
+  }, [
+    spendableUtxos,
+    numericFeeRate,
+    walletScriptType,
+    walletNetwork,
+    inputAddress,
+  ]);
+
+  // Keep Max amount synchronized when user switches fee rate or enters recipient address while in Max mode.
+  useEffect(() => {
+    if (!isMaxMode || !utxosLoaded) return;
+    if (maxSendPlan.maxSatoshis >= BTC_MIN_SPENDABLE_SATS) {
+      const nextMaxStr = formatSatsToBtcDisplay(maxSendPlan.maxSatoshis);
+      if (nextMaxStr !== inputAmount) {
+        setInputAmount(nextMaxStr);
+      }
+    } else {
+      setIsMaxMode(false);
+    }
+  }, [isMaxMode, utxosLoaded, maxSendPlan.maxSatoshis]);
+
+  async function getFeed() {
+    try {
+      const feedObj: FeedBtcObject = await fetchBtcFeed();
+      if (feedObj?.data?.list?.length >= 3) {
+        const feedList = feedObj.data.list;
+        setSlowFeed(feedList[2]);
+        setAvgFeed(feedList[1]);
+        setFastFeed(feedList[0]);
+        setFeed(feedList[1].feeRate.toString());
+        setFeedReady(feedList[1].feeRate.toString());
+      }
+    } catch (e) {
+      console.error("Failed to fetch BTC fee rates:", e);
     }
   }
 
   async function getBtcBalance() {
-    const balance: RootBtcBalanceObject = await fetchBtcBalance(btcAddress);
-    setBtcBalance(balance.data);
+    try {
+      const balance: RootBtcBalanceObject = await fetchBtcBalance(btcAddress);
+      if (balance?.data) {
+        setBtcBalance(balance.data);
+      }
+    } catch (e) {
+      console.error("Failed to fetch BTC balance:", e);
+    }
   }
 
-  async function sendBtc() {
-    const btcWallet = await getCurrentBtcWallet();
-    const needRawTx = btcWallet.getScriptType() === ScriptType.P2PKH;
-    const utxos = await getBtcUtxos(btcAddress, needRawTx);
-    console.log("needRawTx", needRawTx);
-
-    console.log("交易参数 inputAddress:" + inputAddress);
-    console.log("交易参数 inputAmount:" + inputAmount);
-    console.log("交易参数 feed:" + feed);
-    console.log("交易参数 utxos:" + JSON.stringify(utxos));
-    console.log("当前钱包地址：" + btcWallet.getAddress());
-
+  async function loadSpendableUtxos(): Promise<{
+    utxos: UTXO[];
+    scriptType: ScriptType;
+    network: bitcoin.Network;
+  }> {
     try {
-      // const { rawTx, cost } = btcWallet.send(
-      //   inputAddress,
-      //   inputAmount,
-      //   parseInt(feed),
-      //   utxos
-      // );
-      // const amount = parseToSat(inputAmount);
-      // const gas = parseInt(cost) - amount;
-      // const fee = parseToSpace(gas.toString()).toString();
-      // const total = parseToSpace(cost.toString()).toString();
-      // settotal(total);
-      // setfee(fee);
-
-      // console.log(rawTx);
-      // console.log(cost);
-
-      // setRawTx(rawTx);
-
-      // setConfirmDailogState(true);
-
-      // console.log(parseFloat(inputAmount));
-
-      // const { fee, rawTx } = btcWallet!.signTx(SignType.SEND, {
-      //   recipient: inputAddress,
-      //   amount: parseToSat(inputAmount),
-      //   feeRate: parseInt(feed)!,
-      //   utxos,
-      // });
-
-      const { fee, rawTx } = btcWallet!.signTx(SignType.SEND, {
-        utxos,
-        feeRate: parseInt(feed)!,
-        outputs: [{ address: inputAddress, satoshis: parseToSat(inputAmount) }],
-      });
-
-      console.log("fee", fee);
-
-      console.log("rawTx:", rawTx);
-
-      const amount = parseToSat(inputAmount);
-      // const gas = parseInt(cost) - amount;
-      const justfee = parseToSpace(fee.toString()).toString();
-      console.log("change fee", parseToSpace(fee.toString()));
-      console.log("change inputAmount", parseFloat(inputAmount));
-
-      const total =
-        parseFloat(parseToSpace(fee.toString())) + parseFloat(inputAmount);
-      settotal(total.toString());
-      setfee(justfee);
-
-      console.log(rawTx);
-      console.log(total);
-
-      setRawTx(rawTx);
-
-      setConfirmDailogState(true);
+      const [btcWallet, utxos] = await Promise.all([
+        getCurrentBtcWallet(),
+        getBtcUtxos(btcAddress, false),
+      ]);
+      const scriptType = btcWallet.getScriptType();
+      const network = btcWallet.getNetwork();
+      setWalletScriptType(scriptType);
+      setWalletNetwork(network);
+      setSpendableUtxos(utxos);
+      setUtxosLoaded(true);
+      return { utxos, scriptType, network };
     } catch (e) {
-      console.log("send error", e);
-      ToastView({ text: e.toString(), type: "error" });
+      console.error("Failed to load spendable BTC UTXOs:", e);
+      return {
+        utxos: spendableUtxos,
+        scriptType: walletScriptType,
+        network: walletNetwork,
+      };
+    }
+  }
+
+  async function handlePressMax() {
+    Keyboard.dismiss();
+    let currentUtxos = spendableUtxos;
+    let currentScriptType = walletScriptType;
+    let currentNetwork = walletNetwork;
+
+    if (!utxosLoaded) {
+      setIsShowLoading(true);
+      try {
+        const loaded = await loadSpendableUtxos();
+        currentUtxos = loaded.utxos;
+        currentScriptType = loaded.scriptType;
+        currentNetwork = loaded.network;
+      } finally {
+        setIsShowLoading(false);
+      }
     }
 
-    // const txId = await broadcastBTCTx(rawTx).catch((err) => {
-    //   console.log(err);
-    // });
+    const plan = calculateMaxBtcSend({
+      utxos: currentUtxos,
+      feeRate: numericFeeRate,
+      scriptType: currentScriptType,
+      network: currentNetwork,
+      recipientAddress: inputAddress.trim() || undefined,
+    });
+
+    if (plan.maxSatoshis < BTC_MIN_SPENDABLE_SATS) {
+      ToastView({
+        text:
+          plan.spendableSatoshis > 0
+            ? t("c_insufficient_fee_title")
+            : t("c_insufficient_funds"),
+        type: "error",
+      });
+      return;
+    }
+
+    setIsMaxMode(true);
+    setInputAmount(formatSatsToBtcDisplay(plan.maxSatoshis));
+  }
+
+  async function sendBtc(overrideAmountBtc?: string) {
+    const targetAmountStr = (overrideAmountBtc ?? inputAmount).trim();
+    const targetAddr = inputAddress.trim();
+    const feeRateNum = Number(feed);
+
+    if (!Number.isFinite(feeRateNum) || feeRateNum < 1) {
+      ToastView({ text: t("c_invalid_fee_rate"), type: "error" });
+      return;
+    }
+
+    const amountSatoshis = parseToSat(targetAmountStr);
+    if (amountSatoshis < BTC_MIN_SPENDABLE_SATS) {
+      ToastView({ text: t("c_min_btc_amount"), type: "error" });
+      return;
+    }
+
+    setIsShowLoading(true);
+    try {
+      const btcWallet = await getCurrentBtcWallet();
+      const network = btcWallet.getNetwork();
+      if (!isValidBtcAddress(targetAddr, network)) {
+        ToastView({ text: t("c_invalid_address"), type: "error" });
+        return;
+      }
+
+      const utxos = await getBtcUtxos(btcAddress, false);
+      setSpendableUtxos(utxos);
+      setUtxosLoaded(true);
+
+      const built = await buildAndSignBtcSend({
+        wallet: btcWallet,
+        utxos,
+        recipientAddress: targetAddr,
+        amountSatoshis,
+        feeRate: feeRateNum,
+        fetchRawTx: fetchBtcTxHex,
+      });
+
+      const feeBtcStr = removeTrailingZeros(
+        parseToSpace(built.fee.toString())
+      );
+      const totalBtcStr = removeTrailingZeros(
+        parseToSpace(built.totalSpent.toString())
+      );
+
+      if (overrideAmountBtc !== undefined) {
+        setInputAmount(overrideAmountBtc);
+      }
+      setfee(feeBtcStr);
+      settotal(totalBtcStr);
+      setRawTx(built.rawTx);
+      setConfirmDailogState(true);
+    } catch (e: any) {
+      if (e instanceof BtcInsufficientFundsError) {
+        if (
+          e.maxSatoshis >= BTC_MIN_SPENDABLE_SATS &&
+          e.requestedSatoshis > e.maxSatoshis
+        ) {
+          setMaxGuideModal({
+            visible: true,
+            maxSatoshis: e.maxSatoshis,
+            estimatedFee: e.estimatedFee,
+            spendableSatoshis: e.spendableSatoshis,
+          });
+          return;
+        }
+        ToastView({ text: t("c_insufficient_funds"), type: "error" });
+        return;
+      }
+      ToastView({
+        text: e?.message || String(e),
+        type: "error",
+      });
+    } finally {
+      setIsShowLoading(false);
+    }
   }
 
   async function sendColdBtc() {
-    console.log("send cold btc");
-    try {
-      const { rawTx, cost } = { rawTx: "rawTx_data", cost: "3200" };
-      settotal("42000");
-      setfee("3200");
-      setRawTx(rawTx);
-      setConfirmDailogState(true);
-    } catch (e) {
-      console.log(e);
-    }
+    ToastView({
+      text: "Observer wallet mode cannot sign transactions directly",
+      type: "info",
+    });
   }
 
   async function sendColdBtcConfirm() {
@@ -251,29 +415,46 @@ export default function SendBtcPage() {
   }
 
   const OpenModal = async () => {
-    setIsShowLoading(true);
-
-    // broadcast
-    const { code, message, processingTime, data } = await broadcastBtc(rawTx);
-    if (data) {
-      setIsShowLoading(false);
-      updateNeedRefreshHome(getRandomID());
-      navigate("SendBtcSuccessPage", {
-        result: {
-          txid: data,
-          chain: "btc",
-          amount: inputAmount,
-          address: inputAddress,
-        },
-      });
-      addMetaletSafeUtxo(rawTx, data);
+    if (!rawTx) {
+      ToastView({ text: t("c_broadcast_failed"), type: "error" });
+      return;
     }
-    // setTimeout(() => {
-    //   setIsShowLoading(false);
-    //   // navigate("HomePage");
-    //   navigate("SendBtcSuccessPage");
-    // }, 2000);
+    setIsShowLoading(true);
+    try {
+      const res = await broadcastBtc(rawTx);
+      const txid = res?.data;
+      if (txid) {
+        await addMetaletSafeUtxo(rawTx, txid);
+        updateNeedRefreshHome(getRandomID());
+        navigate("SendBtcSuccessPage", {
+          result: {
+            txid,
+            chain: "btc",
+            amount: inputAmount,
+            address: inputAddress.trim(),
+          },
+        });
+      } else {
+        ToastView({
+          text: res?.message || t("c_broadcast_failed"),
+          type: "error",
+        });
+      }
+    } catch (e: any) {
+      ToastView({
+        text: e?.message || t("c_broadcast_failed"),
+        type: "error",
+      });
+    } finally {
+      setIsShowLoading(false);
+    }
   };
+
+  const formattedConfirmAmount = useMemo(() => {
+    const sats = parseToSat(inputAmount);
+    if (!sats) return "0";
+    return removeTrailingZeros(parseToSpace(sats.toString()));
+  }, [inputAmount]);
 
   return (
     <TouchableWithoutFeedback
@@ -292,7 +473,156 @@ export default function SendBtcPage() {
 
         <LoadingNoticeModal title={noticeContent} isShow={isShowNotice} />
 
-        {/* pay comfirm */}
+        {/* 智能超额引导弹窗：一键改为最大净额继续 */}
+        <Modal visible={maxGuideModal.visible} transparent={true}>
+          <View
+            style={{
+              flex: 1,
+              justifyContent: "center",
+              backgroundColor: "rgba(0, 0, 0, 0.5)",
+            }}
+          >
+            <View
+              style={{
+                backgroundColor: "#fff",
+                borderRadius: 12,
+                paddingHorizontal: 24,
+                paddingTop: 24,
+                paddingBottom: 20,
+                marginHorizontal: 24,
+              }}
+            >
+              <Text
+                style={{
+                  fontSize: 17,
+                  fontWeight: "bold",
+                  color: "#333",
+                  textAlign: "center",
+                }}
+              >
+                {t("c_insufficient_fee_title")}
+              </Text>
+
+              <Text
+                style={{
+                  marginTop: 12,
+                  color: "#666",
+                  fontSize: 14,
+                  lineHeight: 20,
+                }}
+              >
+                {t("c_insufficient_fee_notice")}
+              </Text>
+
+              <View
+                style={{
+                  marginTop: 16,
+                  backgroundColor: "#F7F8FA",
+                  borderRadius: 8,
+                  padding: 12,
+                }}
+              >
+                <View
+                  style={{
+                    flexDirection: "row",
+                    justifyContent: "space-between",
+                  }}
+                >
+                  <Text style={{ color: grayNormalColor, fontSize: 13 }}>
+                    {t("c_available")}
+                  </Text>
+                  <Text style={{ color: "#333", fontSize: 13 }}>
+                    {formatSatsToBtcDisplay(maxGuideModal.spendableSatoshis)}{" "}
+                    BTC
+                  </Text>
+                </View>
+
+                <View
+                  style={{
+                    flexDirection: "row",
+                    justifyContent: "space-between",
+                    marginTop: 8,
+                  }}
+                >
+                  <Text style={{ color: grayNormalColor, fontSize: 13 }}>
+                    {t("c_fees")} ({feed} sat/vB)
+                  </Text>
+                  <Text style={{ color: "#333", fontSize: 13 }}>
+                    {formatSatsToBtcDisplay(maxGuideModal.estimatedFee)} BTC
+                  </Text>
+                </View>
+
+                <View
+                  style={{
+                    flexDirection: "row",
+                    justifyContent: "space-between",
+                    marginTop: 8,
+                  }}
+                >
+                  <Text
+                    style={{
+                      color: "#333",
+                      fontSize: 14,
+                      fontWeight: "600",
+                    }}
+                  >
+                    {t("c_max_sendable")}
+                  </Text>
+                  <Text
+                    style={{
+                      color: themeColor,
+                      fontSize: 14,
+                      fontWeight: "bold",
+                    }}
+                  >
+                    {formatSatsToBtcDisplay(maxGuideModal.maxSatoshis)} BTC
+                  </Text>
+                </View>
+              </View>
+
+              <View
+                style={{
+                  flexDirection: "row",
+                  marginTop: 20,
+                  justifyContent: "space-between",
+                }}
+              >
+                <RoundSimButtonFlee
+                  title={t("c_cancel")}
+                  style={{
+                    borderRadius: 10,
+                    height: 40,
+                    width: "46%",
+                    borderWidth: 1,
+                    borderColor: themeColor,
+                  }}
+                  color="#fff"
+                  textColor="#171AFF"
+                  event={() => {
+                    setMaxGuideModal((prev) => ({ ...prev, visible: false }));
+                  }}
+                />
+
+                <RoundSimButtonFlee
+                  title={t("c_use_max_and_continue")}
+                  style={{ borderRadius: 10, height: 40, width: "48%" }}
+                  textColor="#fff"
+                  event={() => {
+                    const maxStr = formatSatsToBtcDisplay(
+                      maxGuideModal.maxSatoshis
+                    );
+                    setMaxGuideModal((prev) => ({ ...prev, visible: false }));
+                    setIsMaxMode(true);
+                    setInputAmount(maxStr);
+                    sendBtc(maxStr);
+                  }}
+                />
+              </View>
+            </View>
+          </View>
+        </Modal>
+
+        {/* pay confirm */}
         <Modal visible={confirmDailogState} transparent={true}>
           <View
             style={{
@@ -310,10 +640,6 @@ export default function SendBtcPage() {
                 marginHorizontal: 20,
               }}
             >
-              {/* <Text style={{ textAlign: "center", fontSize: 16 }}>
-              Confirm Transaction
-            </Text> */}
-
               {/* 头部 */}
               <View
                 style={{
@@ -336,7 +662,7 @@ export default function SendBtcPage() {
                     fontWeight: "bold",
                   }}
                 >
-                  {inputAmount} BTC
+                  {formattedConfirmAmount} BTC
                 </Text>
               </View>
 
@@ -351,7 +677,6 @@ export default function SendBtcPage() {
                   {t("c_from")}
                 </Text>
                 <Text style={{ marginTop: 5, color: "#333", fontSize: 14 }}>
-                  {/* {metaletWallet.currentBtcWallet.getAddress()} */}
                   {btcAddress}
                 </Text>
               </View>
@@ -367,7 +692,7 @@ export default function SendBtcPage() {
                   {t("c_to")}
                 </Text>
                 <Text style={{ marginTop: 5, color: "#333", fontSize: 14 }}>
-                  {inputAddress}
+                  {inputAddress.trim()}
                 </Text>
               </View>
 
@@ -382,7 +707,7 @@ export default function SendBtcPage() {
                   {t("c_amount")}
                 </Text>
                 <Text style={{ marginTop: 5, color: "#333", fontSize: 14 }}>
-                  {parseFloat(inputAmount).toFixed(8)} BTC
+                  {formattedConfirmAmount} BTC
                 </Text>
               </View>
 
@@ -442,7 +767,6 @@ export default function SendBtcPage() {
                   event={() => {
                     setConfirmDailogState(false);
                     setIsShowVerify(true);
-                    // OpenModal();
                   }}
                 />
               </View>
@@ -706,13 +1030,9 @@ export default function SendBtcPage() {
                         Platform.OS === "ios" ? undefined : "numeric"
                       }
                       onChangeText={(text) => {
-                        if (feedModeType == feedModeCustom) {
-                          const numericInput = text.replace(/[^0-9]/g, "");
-                          setFeedReady(numericInput);
-                          // if (Platform.OS === "ios") {
-                          //   Keyboard.dismiss();
-                          // }
-                        }
+                        setFeedModeType(feedModeCustom);
+                        const numericInput = text.replace(/[^0-9]/g, "");
+                        setFeedReady(numericInput);
                       }}
                       value={feedReady}
                       style={{
@@ -729,7 +1049,12 @@ export default function SendBtcPage() {
 
               <TouchableWithoutFeedback
                 onPress={async () => {
-                  setFeed(feedReady);
+                  const parsedFee = Number(feedReady);
+                  if (!feedReady || !Number.isFinite(parsedFee) || parsedFee < 1) {
+                    ToastView({ text: t("c_invalid_fee_rate"), type: "error" });
+                    return;
+                  }
+                  setFeed(String(Math.floor(parsedFee)));
                   setIsShowFeed(false);
                 }}
               >
@@ -763,7 +1088,7 @@ export default function SendBtcPage() {
                         { fontSize: 16 },
                       ]}
                     >
-                      Confirm
+                      {t("c_confirm")}
                     </Text>
                   </View>
                 </View>
@@ -791,8 +1116,12 @@ export default function SendBtcPage() {
         {isScan ? (
           <QRScanner
             handleScan={(data) => {
-              setInputAddress("");
-              setInputAddress(data);
+              const parsed = normalizeScannedBtcInput(data);
+              setInputAddress(parsed.address);
+              if (parsed.amount) {
+                setIsMaxMode(false);
+                setInputAmount(parsed.amount);
+              }
               setIsScan(false);
             }}
           />
@@ -803,9 +1132,6 @@ export default function SendBtcPage() {
             <View
               style={{
                 justifyContent: "center",
-                // backgroundColor: "#fff",
-                // margin: 20,
-                // borderRadius: 10,
                 alignItems: "center",
                 padding: 25,
               }}
@@ -837,40 +1163,37 @@ export default function SendBtcPage() {
                   borderWidth: 1,
                   height: 50,
                   borderRadius: 10,
-                  marginTop: 50,
+                  marginTop: 40,
                   alignItems: "center",
                 }}
               >
                 <TextInput
                   placeholder={t("c_receive_address")}
                   value={inputAddress}
+                  autoCapitalize="none"
+                  autoCorrect={false}
                   onChangeText={(text) => {
                     setInputAddress(text);
-                    if (text.length > 0 && inputAmount.length > 0) {
-                      setNextBtnColor("rgba(23, 26, 255, 1)");
-                    } else {
-                      setNextBtnColor("rgba(23, 26, 255, 0.5)");
-                    }
                   }}
                   onFocus={() => {
-                    // setIsInputAddressFcous(true);
-                    // setIsInputAmountFcous(false);
+                    setIsInputAddressFcous(true);
+                    setIsInputAmountFcous(false);
+                  }}
+                  onBlur={() => {
+                    setIsInputAddressFcous(false);
                   }}
                   style={{
                     width: "100%",
                     backgroundColor: "transparent",
                     marginLeft: 10,
                     flex: 1,
-                    // textAlignVertical: "left",
                     paddingRight: 10,
                   }}
                 />
 
-                {/* <View style={{ position: "absolute", right: 0 ,bottom: 10,}}> */}
                 <TouchableWithoutFeedback
                   onPress={() => {
                     if (isScan == false) {
-                      console.log("scan");
                       setIsScan(true);
                     }
                   }}
@@ -880,27 +1203,7 @@ export default function SendBtcPage() {
                     style={{ width: 20, height: 20, marginRight: 10 }}
                   />
                 </TouchableWithoutFeedback>
-                {/* </View> */}
               </View>
-
-              {/* 
-       <View style={{flexDirection: "row", marginTop: 20,}}>
-       <Text style={{ marginTop: 20, color: "#666", fontSize: 14 ,width:'100%',textAlign:'right'}}> Balance: 0.003234 SPACE</Text>
-       </View> */}
-
-              {/* 这个暂时不显示 */}
-              {/* <Text
-              style={{
-                marginTop: 40,
-                color: "#999",
-                fontSize: 13,
-                width: "100%",
-                textAlign: "right",
-                paddingRight: 5,
-              }}
-            >
-              Max:0.003234 BTC
-            </Text> */}
 
               <View
                 style={{
@@ -912,13 +1215,13 @@ export default function SendBtcPage() {
                   borderWidth: 1,
                   height: 50,
                   borderRadius: 10,
-                  marginTop: 40,
+                  marginTop: 30,
                 }}
               >
                 <TextInput
                   placeholder={t("c_amount")}
                   keyboardType={
-                    Platform.OS == "android" ? "numeric" : undefined
+                    Platform.OS == "android" ? "numeric" : "decimal-pad"
                   }
                   value={inputAmount}
                   onChangeText={(text) => {
@@ -929,31 +1232,54 @@ export default function SendBtcPage() {
                         decimalRegex.test(text) &&
                         decimalPattern.test(text)
                       ) {
+                        setIsMaxMode(false);
                         setInputAmount(text);
                       }
                     } else {
                       if (decimalPattern.test(text)) {
+                        setIsMaxMode(false);
                         setInputAmount(text);
                       }
                     }
-
-                    if (text.length > 0 && inputAddress.length > 0) {
-                      setNextBtnColor("rgba(23, 26, 255, 1)");
-                    } else {
-                      setNextBtnColor("rgba(23, 26, 255, 0.5)");
-                    }
                   }}
                   onFocus={() => {
-                    // setIsInputAddressFcous(false);
-                    // setIsInputAmountFcous(true);
+                    setIsInputAddressFcous(false);
+                    setIsInputAmountFcous(true);
+                  }}
+                  onBlur={() => {
+                    setIsInputAmountFcous(false);
                   }}
                   style={{
                     flex: 1,
                     backgroundColor: "transparent",
                     marginLeft: 10,
-                    paddingRight: 10,
+                    paddingRight: 8,
                   }}
                 />
+
+                <TouchableOpacity
+                  onPress={handlePressMax}
+                  activeOpacity={0.7}
+                  style={{
+                    paddingHorizontal: 10,
+                    paddingVertical: 5,
+                    borderRadius: 6,
+                    backgroundColor: isMaxMode
+                      ? themeColor
+                      : "rgba(23, 26, 255, 0.08)",
+                    marginRight: 8,
+                  }}
+                >
+                  <Text
+                    style={{
+                      fontSize: 12,
+                      fontWeight: "600",
+                      color: isMaxMode ? "#fff" : themeColor,
+                    }}
+                  >
+                    {t("c_max")}
+                  </Text>
+                </TouchableOpacity>
 
                 <Text style={{ marginRight: 10, fontSize: 14, color: "#333" }}>
                   BTC
@@ -976,11 +1302,6 @@ export default function SendBtcPage() {
                 </Text>
               </View>
 
-              {/* <View style={{ flexDirection: "row" ,justifyContent: "space-between" ,marginTop: 10}}>
-              <Text style={{ color: "#999" ,fontSize: 14}}>Pending</Text>
-              <Text style={{ color: "#999" ,fontSize: 14}}>0.00000546 TBC</Text>
-            </View> */}
-
               <View
                 style={{
                   flexDirection: "row",
@@ -995,6 +1316,7 @@ export default function SendBtcPage() {
                   {btcBalance.pendingBalance} BTC
                 </Text>
               </View>
+
               <View
                 style={{
                   flexDirection: "row",
@@ -1006,9 +1328,28 @@ export default function SendBtcPage() {
                   {t("c_available")}
                 </Text>
                 <Text style={{ color: "#999", fontSize: 14 }}>
-                  {btcBalance.safeBalance} BTC
+                  {utxosLoaded
+                    ? `${formatSatsToBtcDisplay(maxSendPlan.spendableSatoshis)} BTC`
+                    : `${btcBalance.safeBalance} BTC`}
                 </Text>
               </View>
+
+              {utxosLoaded && (
+                <View
+                  style={{
+                    flexDirection: "row",
+                    justifyContent: "space-between",
+                    marginTop: 10,
+                  }}
+                >
+                  <Text style={{ color: grayNormalColor, fontSize: 14 }}>
+                    {t("c_max_sendable")}
+                  </Text>
+                  <Text style={{ color: "#666", fontSize: 14 }}>
+                    {formatSatsToBtcDisplay(maxSendPlan.maxSatoshis)} BTC
+                  </Text>
+                </View>
+              )}
 
               <TouchableWithoutFeedback
                 onPress={() => {
@@ -1037,30 +1378,29 @@ export default function SendBtcPage() {
               </TouchableWithoutFeedback>
             </View>
 
-            {/* <View style={{ flex: 1 }} /> */}
             <View
               style={{
                 marginHorizontal: 20,
                 paddingHorizontal: 25,
-                marginTop: 90,
+                marginTop: 65,
               }}
             >
               <RoundSimButton
                 title={t("c_next")}
                 event={() => {
-                  if (!inputAddress) {
+                  if (!inputAddress.trim()) {
                     ToastView({ text: "Please input address", type: "error" });
                     return;
                   }
 
-                  if (!inputAmount) {
+                  if (!inputAmount.trim()) {
                     ToastView({ text: "Please input amount", type: "error" });
                     return;
                   }
 
-                  if (parseToSat(inputAmount) < 1000) {
+                  if (parseToSat(inputAmount) < BTC_MIN_SPENDABLE_SATS) {
                     ToastView({
-                      text: "Minimum amount is 0.00001 BTC (1000 sats)",
+                      text: t("c_min_btc_amount"),
                       type: "error",
                     });
                     return;
@@ -1071,9 +1411,6 @@ export default function SendBtcPage() {
                   } else {
                     sendBtc();
                   }
-                  // sendBtc();
-                  // navigate('SendBtcConfirmPage')
-                  // setConfirmDailogState(true);
                 }}
                 roundStytle={{}}
                 textColor="#fff"

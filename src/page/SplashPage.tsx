@@ -47,6 +47,7 @@ import { BTC_NETWORK } from "./SettingsPage";
 import { UpdateData } from "@/api/type/Update";
 import { fetchCheckUpgrade } from "@/api/metaletservice";
 import Constants from "expo-constants";
+import { ensureSecurityMigration } from "../utils/SecureWalletStorage";
 
 export default function SplashPage(props) {
   const { myWallet, updateMyWallet } = useData();
@@ -92,6 +93,7 @@ export default function SplashPage(props) {
   }, [needRefreshApp]);
 
   async function initDataBase() {
+    await ensureSecurityMigration();
     const network = await getWalletNetwork();
     if (network) {
       switchNetwork(network as Net);
@@ -105,10 +107,7 @@ export default function SplashPage(props) {
     // console.log("walletBean", walletBean);
     // console.log("account", account);
 
-    const password = await AsyncStorageUtil.getItem(wallet_password_key);
-    if (password && password == "199333") {
-      setShowPayCode(0);
-    }
+
 
     if (walletBean && account) {
       updateMyWallet(walletBean);
@@ -163,7 +162,6 @@ export default function SplashPage(props) {
       if (myWallet == null) {
         props.navigation.navigate("WelcomeWalletPage");
       } else {
-        console.log("myWallet 当前的选中钱包：", myWallet);
         props.navigation.navigate("Tabs");
       }
     }, 200);

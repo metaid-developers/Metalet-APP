@@ -100,7 +100,7 @@ export default function ColdWalletPage() {
         updateNeedInitWallet(getRandomID());
         navigate("SplashPage");
         
-        console.log("walletBean", walletBean);
+
         
       }
     } catch (error) {

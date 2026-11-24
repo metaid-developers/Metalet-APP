@@ -469,7 +469,6 @@ export class MetaIdConsumer {
     // const derivationPath = this.configService.get<string>("METAID_PATH") || "";
     const derivationPath = "m/44'/" + wallet.mvcTypes + "'" + "/0'/0/0";
 
-    console.log("mnemonic", mnemonic);
     console.log("derivationPath", derivationPath);
 
     // 直接在这里实现派生私钥的逻辑

@@ -1,4 +1,10 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import {
+  deserializeAndMigrateWallets,
+  serializeEncryptedWallets,
+  setSecureWalletPassword,
+  hasWalletPasswordSet,
+} from "./SecureWalletStorage";
 
 export interface Storage {
   get<T = string>(key: string): Promise<T | undefined | null>;
@@ -8,6 +14,39 @@ export interface Storage {
 }
 
 let globalStorage: Storage;
+
+export const wallets_key = "wallets";
+export const account_select_key = "account_select";
+export const network_key = "network";
+export const network_btc = "network_btc";
+export const network_mvc = "network_mvc";
+export const network_doge = "network_doge";
+export const network_all = "network_all";
+
+export const walllet_address_type_key = "walllet_address_type";
+
+export const wallet_password_key = "wallet_password";
+
+//allow app
+export const settings_allow_small_pay_key = "settings_allow_small_pay_key";
+
+// current
+export const CurrentWalletIDKey = "CurrentWalletID_key";
+export const CurrentAccountIDKey = "CurrentAccountID_key";
+
+export const net_wallet_network_key = "net_network_key";
+export const no_notice_key = "no_notice_key";
+
+export const wallet_mode_key = "wallet_mode_key";
+export const wallet_mode_cold = "cold";
+export const wallet_mode_hot = "hot";
+export const wallet_mode_default = "DefaultMode";
+export const wallet_mode_observer = "observer";
+export const wallet_language_key = "wallet_language_key";
+export const wallet_language_en = "en";
+export const wallet_language_zh = "zh";
+export const is_show_pay_key = "is_show_pay_key";
+export const dapp_list_cache_prefix = "dapp_list_cache_";
 
 export function createStorage(): Storage {
   if (globalStorage) {
@@ -33,6 +72,24 @@ export function createStorage(): Storage {
       key: string,
       option?: { defaultValue: T }
     ): Promise<T | string | undefined | null> {
+      if (key === wallets_key) {
+        const rawWallets = await storage.get(key);
+        if (rawWallets === null || rawWallets === undefined) {
+          return option?.defaultValue;
+        }
+        const decrypted = await deserializeAndMigrateWallets<T>(rawWallets);
+        return decrypted ?? option?.defaultValue;
+      }
+
+      if (key === wallet_password_key) {
+        const hasPwd = await hasWalletPasswordSet();
+        if (!hasPwd) {
+          return option?.defaultValue;
+        }
+        const value = await storage.get(key);
+        return (value ?? option?.defaultValue) as T;
+      }
+
       const value = await storage.get(key);
       if (value === null || value === undefined) {
         return option?.defaultValue;
@@ -47,6 +104,14 @@ export function createStorage(): Storage {
       return value as T;
     },
     async set(key: string, value: object | string) {
+      if (key === wallets_key) {
+        const encryptedJson = await serializeEncryptedWallets(value);
+        return await storage.set(key, encryptedJson);
+      }
+      if (key === wallet_password_key && typeof value === "string") {
+        await setSecureWalletPassword(value);
+        return;
+      }
       if (typeof value === "object") {
         value = JSON.stringify(value);
       }
@@ -60,72 +125,54 @@ export function createStorage(): Storage {
   return globalStorage;
 }
 
-export const wallets_key = "wallets";
-export const account_select_key = "account_select";
-export const network_key = "network";
-export const network_btc = "network_btc";
-export const network_mvc = "network_mvc";
-export const network_doge = 'network_doge';
-export const network_all = "network_all";
-
-export const walllet_address_type_key = "walllet_address_type";
-
-export const wallet_password_key = "wallet_password";
-
-
-//allow app
-export const settings_allow_small_pay_key = "settings_allow_small_pay_key";
-
-
-
-// current
-export const CurrentWalletIDKey = "CurrentWalletID_key";
-export const CurrentAccountIDKey = "CurrentAccountID_key";
-
-export const net_wallet_network_key = "net_network_key";
-export const no_notice_key="no_notice_key"
-
-export const wallet_mode_key = "wallet_mode_key";
-export const wallet_mode_cold = "cold";
-export const wallet_mode_hot = "hot";
-export const wallet_mode_default = "DefaultMode";
-export const wallet_mode_observer = "observer";
-export const wallet_language_key = "wallet_language_key";
-export const wallet_language_en = "en";
-export const wallet_language_zh = "zh";
-export const is_show_pay_key = "is_show_pay_key";
-export const dapp_list_cache_prefix = "dapp_list_cache_";
-
 //创建数据
 export const AsyncStorageUtil = {
   //set
   async setItem(key, value) {
     try {
+      if (key === wallets_key) {
+        const encryptedJson = await serializeEncryptedWallets(value);
+        return await AsyncStorage.setItem(key, encryptedJson);
+      }
+      if (key === wallet_password_key && typeof value === "string") {
+        await setSecureWalletPassword(value);
+        return;
+      }
       return await AsyncStorage.setItem(key, JSON.stringify(value));
     } catch (e) {}
   },
 
   async getItem(key) {
     try {
+      if (key === wallets_key) {
+        const rawWallets = await AsyncStorage.getItem(key);
+        return await deserializeAndMigrateWallets(rawWallets);
+      }
+      if (key === wallet_password_key) {
+        const hasPwd = await hasWalletPasswordSet();
+        if (!hasPwd) return null;
+        return await AsyncStorage.getItem(key);
+      }
       const value = await AsyncStorage.getItem(key);
       const result = value != null ? JSON.parse(value) : null;
       return result;
     } catch (error) {
-      console.log("key", key);
-
       console.error("Error retrieving data:", error);
       return null;
     }
   },
 
-  async getItemDefault(key,defaultValue) {
+  async getItemDefault(key, defaultValue) {
     try {
+      if (key === wallets_key) {
+        const rawWallets = await AsyncStorage.getItem(key);
+        const decrypted = await deserializeAndMigrateWallets(rawWallets);
+        return decrypted != null ? decrypted : defaultValue;
+      }
       const value = await AsyncStorage.getItem(key);
       const result = value != null ? JSON.parse(value) : defaultValue;
       return result;
     } catch (error) {
-      console.log("key", key);
-
       console.error("Error retrieving data:", error);
       return null;
     }
@@ -140,18 +187,23 @@ export const AsyncStorageUtil = {
 
   async updateItem(key, newValue) {
     try {
+      if (key === wallets_key) {
+        const encryptedJson = await serializeEncryptedWallets(newValue);
+        return await AsyncStorage.setItem(key, encryptedJson);
+      }
+      if (key === wallet_password_key && typeof newValue === "string") {
+        await setSecureWalletPassword(newValue);
+        return;
+      }
       return await AsyncStorage.setItem(key, JSON.stringify(newValue));
     } catch (e) {}
   },
 
   updateItem2: async (key, newValue) => {
     try {
-      // 先获取原来的值并转换成对象
       const oldValueStr = await AsyncStorage.getItem(key);
-      const oldValue = JSON.parse(oldValueStr) || {}; // 如果没有值，则初始化为空对象
-      // 将原来的值与新值合并
+      const oldValue = JSON.parse(oldValueStr) || {};
       const mergedValue = { ...oldValue, ...newValue };
-      // 更新值
       await AsyncStorage.setItem(key, JSON.stringify(mergedValue));
     } catch (error) {
       console.error("Error updating data:", error);

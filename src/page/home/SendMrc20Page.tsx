@@ -6,7 +6,6 @@ import {
   TouchableWithoutFeedback,
   Modal,
   Keyboard,
-  KeyboardAvoidingView,
   Platform,
 } from "react-native";
 import React, { useEffect, useRef, useState } from "react";
@@ -22,7 +21,6 @@ import {
   TitleBar,
   ToastView,
   VerifyModal,
-  styles,
 } from "../../constant/Widget";
 import {
   grayNormalColor,
@@ -38,27 +36,22 @@ import {
 } from "../../api/metaletservice";
 import { Data, RootBtcBalanceObject } from "../../bean/BtcBalanceBean";
 import { useData } from "../../hooks/MyProvider";
-import { Utxo, UtxoBean } from "../../types/utxoBean";
 import {
-  AddressType,
-  Chain,
   ScriptType,
   SignType,
 } from "@metalet/utxo-wallet-service";
 import { getBtcUtxos, getMRC20Utxos } from "../../queries/utxos";
-import { broadcastBTCTx } from "../../queries/transaction";
 import { navigate } from "../../base/NavigationService";
 import { addMetaletSafeUtxo, getCurrentBtcWallet } from "../../wallet/wallet";
 import {
   getRandomID,
-  getWalletNetwork,
-  parseToSat,
   parseToSpace,
 } from "../../utils/WalletUtils";
 import { wallet_mode_cold } from "@/utils/AsyncStorageUtil";
-import { getNetwork } from "@/lib/network";
 import useNetworkStore from "@/stores/useNetworkStore";
 import { useTranslation } from "react-i18next";
+import Decimal from "decimal.js";
+import { isValidBtcAddress } from "@/wallet/btcSendEngine";
 
 export default function SendMrc20Page({ route }) {
   const { mrc20Data } = route.params;
@@ -69,16 +62,14 @@ export default function SendMrc20Page({ route }) {
   const [isInputAddressFcous, setIsInputAddressFcous] = useState(false);
   const [isInputAmountFcous, setIsInputAmountFcous] = useState(false);
 
-  // 扫描
   const [isScan, setIsScan] = useState(false);
-  //feed
   const [isShowFeed, setIsShowFeed] = useState(false);
   const feedModeSlow = "Slow";
   const feedModeAvg = "Avg";
   const feedModeFast = "Fast";
   const feedModeCustom = "Custom";
   const [feedModeType, setFeedModeType] = useState(feedModeAvg);
-  const textInputRef = useRef(null);
+  const textInputRef = useRef<any>(null);
   const [feed, setFeed] = useState("10");
   const [feedReady, setFeedReady] = useState("10");
 
@@ -100,48 +91,40 @@ export default function SendMrc20Page({ route }) {
 
   const { t } = useTranslation();
 
-  //wallet
-  const { metaletWallet, updateMetaletWallet } = useData();
-  const { btcAddress, updateBtcAddress } = useData();
-  const [btcBalance, setBtcBalance] = useState<Data>({
-    balance: 0.00000546,
+  const { btcAddress } = useData();
+  const [, setBtcBalance] = useState<Data>({
+    balance: 0,
     block: {
-      incomeFee: 0.00581438,
-      spendFee: 0.00580892,
+      incomeFee: 0,
+      spendFee: 0,
     },
     mempool: {
       incomeFee: 0,
       spendFee: 0,
     },
     pendingBalance: 0,
-    safeBalance: 0.00000546,
+    safeBalance: 0,
     inscriptionsBalance: 0,
     runesBalance: 0,
     pinsBalance: 0,
   });
-  const [utxoList, setUtxos] = useState<Utxo[]>([]);
-  // const { metaletWallet, updateMetaletWallet } = useData();
 
-  //提示
-  const [isShowNotice, setIsShowNotice] = useState(false);
+  const [isShowNotice] = useState(false);
   const [isShowLoading, setIsShowLoading] = useState(false);
-  const [noticeContent, setNoticeContent] = useState("Successful");
+  const [noticeContent] = useState("Successful");
   const [confirmDailogState, setConfirmDailogState] = useState(false);
-  const { needRefreshHome, updateNeedRefreshHome } = useData();
+  const { updateNeedRefreshHome } = useData();
 
-  // verfiy
   const [isShowVerify, setIsShowVerify] = useState(false);
 
-  // commfirn
   const [fee, setfee] = useState("");
-  const [total, settotal] = useState("");
   const [rawTx, setRawTx] = useState<string>();
   const [revealTx, setRevealTx] = useState<string>();
 
-  const [aboutFee, setAboutFee] = useState(3000);
-  const { walletMode, updateWalletMode } = useData();
-  // const { netWork, updateNetWork } = useData();
-  const { network, switchNetwork } = useNetworkStore();
+  const { walletMode } = useData();
+  const { network } = useNetworkStore();
+
+  const tokenDecimals = Math.max(0, Number(mrc20Data?.decimals ?? 8));
 
   useEffect(() => {
     getFeed();
@@ -149,115 +132,113 @@ export default function SendMrc20Page({ route }) {
   }, []);
 
   async function getFeed() {
-    const feedObj: FeedBtcObject = await fetchBtcFeed();
-
-    if (feedObj) {
-      let feedList = feedObj.data.list;
-      setSlowFeed(feedList[2]);
-      setAvgFeed(feedList[1]);
-      setFastFeed(feedList[0]);
-      setFeed(feedList[1].feeRate.toString());
-      setFeedReady(feedList[1].feeRate.toString());
+    try {
+      const feedObj: FeedBtcObject = await fetchBtcFeed();
+      if (feedObj?.data?.list?.length >= 3) {
+        const feedList = feedObj.data.list;
+        setSlowFeed(feedList[2]);
+        setAvgFeed(feedList[1]);
+        setFastFeed(feedList[0]);
+        setFeed(feedList[1].feeRate.toString());
+        setFeedReady(feedList[1].feeRate.toString());
+      }
+    } catch {
+      // Keep fallback fee rate on API failure
     }
   }
 
   async function getBtcBalance() {
-    const balance: RootBtcBalanceObject = await fetchBtcBalance(btcAddress);
-    setBtcBalance(balance.data);
+    try {
+      const balance: RootBtcBalanceObject = await fetchBtcBalance(btcAddress);
+      if (balance?.data) {
+        setBtcBalance(balance.data);
+      }
+    } catch {
+      // Ignore background balance refresh failure
+    }
   }
+
+  const updateNextButton = (addr: string, amt: string) => {
+    if (addr.trim().length > 0 && amt.trim().length > 0) {
+      setNextBtnColor("rgba(23, 26, 255, 1)");
+    } else {
+      setNextBtnColor("rgba(23, 26, 255, 0.5)");
+    }
+  };
 
   async function sendBtc() {
-    const btcWallet = await getCurrentBtcWallet();
-    const needRawTx = btcWallet.getScriptType() === ScriptType.P2PKH;
-    const utxos = await getBtcUtxos(btcAddress, needRawTx);
+    const cleanAddress = inputAddress.trim();
+    const cleanAmount = inputAmount.trim();
+    const parsedFeeRate = Number(feed);
 
-    console.log("needRawTx", needRawTx);
-
-    console.log("交易参数 inputAddress:" + inputAddress);
-    console.log("交易参数 inputAmount:" + inputAmount);
-    console.log("交易参数 feed:" + feed);
-    console.log("交易参数 utxos:" + JSON.stringify(utxos));
-    console.log("当前钱包地址：" + btcWallet.getAddress());
-
-    const network = await getWalletNetwork(Chain.BTC);
-
-    try {
-      // const { rawTx, cost } = btcWallet.send(
-      //   inputAddress,
-      //   inputAmount,
-      //   parseInt(feed),
-      //   utxos
-      // );
-      const mrc20Utxos = await getMRC20Utxos(
-        btcAddress,
-        mrc20Data!.mrc20Id,
-        needRawTx
-      );
-
-      console.log("feed", feed);
-
-      const { commitTx, revealTx } = btcWallet.signTx(SignType.MRC20_TRANSFER, {
-        utxos,
-        flag: "metaid",
-        amount: inputAmount,
-        // metaIdPinUtxos,
-        commitFeeRate: parseInt(feed),
-        revealFeeRate: parseInt(feed),
-        mrc20Utxos,
-        body: JSON.stringify([
-          {
-            vout: 1,
-            id: mrc20Data.mrc20Id,
-            amount: inputAmount,
-          },
-        ]),
-        revealAddr: inputAddress,
-      });
-
-      console.log("commitTx:", commitTx);
-      console.log("revealTx:", revealTx);
-
-      const fee1 = parseFloat(commitTx.fee);
-      const fee2 = parseFloat(revealTx.fee);
-      const fee = fee1 + fee2;
-      const totalFee = parseToSpace(fee.toString()).toString();
-      setfee(totalFee);
-      setRawTx(commitTx.rawTx);
-      setRevealTx(revealTx.rawTx);
-
-      // const amount = parseToSat(inputAmount);
-      // const gas = parseInt(cost) - amount;
-      // const fee = parseToSpace(gas.toString()).toString();
-      // const total = parseToSpace(cost.toString()).toString();
-      // settotal(total);
-      // setfee(fee);
-
-      // console.log(rawTx);
-      // console.log(cost);
-
-      // setRawTx(rawTx);
-
-      setConfirmDailogState(true);
-    } catch (e) {
-      console.log("send error", e);
-      ToastView({ text: e.toString(), type: "error" });
+    if (!Number.isFinite(parsedFeeRate) || parsedFeeRate < 1) {
+      ToastView({ text: t("c_invalid_fee_rate"), type: "error" });
+      return;
     }
 
-    // const txId = await broadcastBTCTx(rawTx).catch((err) => {
-    //   console.log(err);
-    // });
-  }
-
-  async function sendColdBtc() {
-    console.log("send cold btc");
     try {
-      const { rawTx, cost } = { rawTx: "rawTx_data", cost: "3200" };
-      settotal("42000");
-      setfee("3200");
-      setRawTx(rawTx);
+      const amtDec = new Decimal(cleanAmount);
+      const maxDec = new Decimal(String(mrc20Data.balance ?? "0"));
+      if (amtDec.lte(0)) {
+        ToastView({ text: "Invalid amount", type: "error" });
+        return;
+      }
+      if (amtDec.gt(maxDec)) {
+        ToastView({ text: t("c_insufficient_funds"), type: "error" });
+        return;
+      }
+    } catch {
+      ToastView({ text: "Invalid amount", type: "error" });
+      return;
+    }
+
+    try {
+      setIsShowLoading(true);
+      const btcWallet = await getCurrentBtcWallet();
+      if (!isValidBtcAddress(cleanAddress, btcWallet.getNetwork())) {
+        ToastView({ text: t("c_invalid_address"), type: "error" });
+        return;
+      }
+
+      const needRawTx = btcWallet.getScriptType() === ScriptType.P2PKH;
+      const [utxos, mrc20Utxos] = await Promise.all([
+        getBtcUtxos(btcAddress, needRawTx),
+        getMRC20Utxos(btcAddress, mrc20Data!.mrc20Id, needRawTx),
+      ]);
+
+      const feeRateInt = Math.floor(parsedFeeRate);
+      const { commitTx, revealTx: signedRevealTx } = btcWallet.signTx(
+        SignType.MRC20_TRANSFER,
+        {
+          utxos,
+          flag: "metaid",
+          amount: cleanAmount,
+          commitFeeRate: feeRateInt,
+          revealFeeRate: feeRateInt,
+          mrc20Utxos,
+          body: JSON.stringify([
+            {
+              vout: 1,
+              id: mrc20Data.mrc20Id,
+              amount: cleanAmount,
+            },
+          ]),
+          revealAddr: cleanAddress,
+        }
+      );
+
+      const totalFeeSats = new Decimal(commitTx.fee || 0)
+        .plus(signedRevealTx.fee || 0)
+        .round()
+        .toFixed(0);
+      setfee(parseToSpace(totalFeeSats));
+      setRawTx(commitTx.rawTx);
+      setRevealTx(signedRevealTx.rawTx);
       setConfirmDailogState(true);
-    } catch (e) {
-      console.log(e);
+    } catch (e: any) {
+      ToastView({ text: e?.message || String(e), type: "error" });
+    } finally {
+      setIsShowLoading(false);
     }
   }
 
@@ -271,77 +252,91 @@ export default function SendMrc20Page({ route }) {
   }
 
   const OpenModal = async () => {
-    setIsShowLoading(true);
+    if (!rawTx || !revealTx) {
+      ToastView({ text: t("c_broadcast_failed"), type: "error" });
+      return;
+    }
+    try {
+      setIsShowLoading(true);
+      const commitRes = await broadcastBtc(rawTx);
+      if (!commitRes?.data) {
+        ToastView({
+          text: commitRes?.message || t("c_broadcast_failed"),
+          type: "error",
+        });
+        return;
+      }
 
-    // broadcast
-    const result = await broadcastBtc(rawTx);
-    const { code, message, processingTime, data } =
-      await broadcastBtc(revealTx);
-    if (data) {
-      setIsShowLoading(false);
+      // Record BTC change output from commitTx using commitTx's own txid
+      await addMetaletSafeUtxo(rawTx, commitRes.data);
+
+      const revealRes = await broadcastBtc(revealTx);
+      if (!revealRes?.data) {
+        ToastView({
+          text: revealRes?.message || t("c_broadcast_failed"),
+          type: "error",
+        });
+        return;
+      }
+
+      await addMetaletSafeUtxo(revealTx, revealRes.data);
       updateNeedRefreshHome(getRandomID());
       navigate("SendSuccessNormalPage", {
         result: {
-          txid: data,
+          txid: revealRes.data,
           chain: "btc",
           symbol: mrc20Data.tick.toUpperCase(),
-          amount: inputAmount,
-          address: inputAddress,
+          amount: inputAmount.trim(),
+          address: inputAddress.trim(),
         },
       });
-      addMetaletSafeUtxo(rawTx, data);
+    } catch (err: any) {
+      ToastView({
+        text: err?.message || t("c_broadcast_failed"),
+        type: "error",
+      });
+    } finally {
+      setIsShowLoading(false);
     }
-
-    // setTimeout(() => {
-    //   setIsShowLoading(false);
-    //   // navigate("HomePage");
-    //   navigate("SendBtcSuccessPage");
-    // }, 2000);
   };
 
   const metaData = mrc20Data.metaData;
   let mrc20Img = "";
   if (
     metaData &&
-    metaData != null &&
-    metaData != undefined &&
-    metaData != "" &&
-    metaData != "undefined" &&
+    metaData !== "undefined" &&
     JSON.stringify(metaData).includes("icon")
   ) {
-    const metaDataObject = JSON.parse(metaData);
+    try {
+      const metaDataObject = JSON.parse(metaData);
+      const startIndex = metaData.indexOf("metafile://") + "metafile://".length;
+      const endIndex = metaData.indexOf('"', startIndex);
+      const extractedString = metaData.substring(startIndex, endIndex);
 
-    const startIndex = metaData.indexOf("metafile://") + "metafile://".length;
-    const endIndex = metaData.indexOf('"', startIndex);
-    const extractedString = metaData.substring(startIndex, endIndex);
-
-    if (network === "mainnet") {
-      if (metaDataObject.icon.startsWith("http")) {
+      if (metaDataObject?.icon?.startsWith("http")) {
         mrc20Img = metaDataObject.icon;
-      } else {
-        mrc20Img = "https://man.metaid.io/content/" + extractedString;
+      } else if (extractedString) {
+        mrc20Img =
+          network === "mainnet"
+            ? "https://man.metaid.io/content/" + extractedString
+            : "https://man-test.metaid.io/content/" + extractedString;
       }
+    } catch {
+      mrc20Img = "";
+    }
+  }
+
+  if (mrc20Data.tag && mrc20Data.tag.trim() === "id-coins") {
+    if (
+      mrc20Data.deployUserInfo?.avatar &&
+      mrc20Data.deployUserInfo.avatar.trim() !== ""
+    ) {
+      mrc20Img = mrc20Data.deployUserInfo.avatar;
     } else {
-      if (metaDataObject.icon.startsWith("http")) {
-        mrc20Img = metaDataObject.icon;
-      } else {
-        mrc20Img = "https://man-test.metaid.io/content/" + extractedString;
-      }
+      mrc20Img = "";
     }
   }
 
-  if (mrc20Data.tag) {
-    if (mrc20Data.tag.trim() == "id-coins") {
-      if (
-        mrc20Data.deployUserInfo.avatar &&
-        mrc20Data.deployUserInfo.avatar.trim() != ""
-      ) {
-        mrc20Img = mrc20Data.deployUserInfo.avatar;
-      } else {
-        mrc20Img = "";
-      }
-    }
-  }
   return (
     <TouchableWithoutFeedback onPress={() => Keyboard.dismiss()}>
       <SafeAreaView style={{ flex: 1 }}>
@@ -355,7 +350,7 @@ export default function SendMrc20Page({ route }) {
 
         <LoadingNoticeModal title={noticeContent} isShow={isShowNotice} />
 
-        {/* pay comfirm */}
+        {/* pay confirm */}
         <Modal visible={confirmDailogState} transparent={true}>
           <View
             style={{
@@ -370,25 +365,16 @@ export default function SendMrc20Page({ route }) {
                 borderRadius: 10,
                 paddingHorizontal: 30,
                 paddingTop: 30,
+                paddingBottom: 25,
                 marginHorizontal: 20,
               }}
             >
-              {/* <Text style={{ textAlign: "center", fontSize: 16 }}>
-              Confirm Transaction
-            </Text> */}
-
-              {/* 头部 */}
               <View
                 style={{
                   justifyContent: "center",
                   alignItems: "center",
                 }}
               >
-                {/* <Image
-                source={require("../../../image/receive_btc_icon.png")}
-                style={{ width: 50, height: 50 }}
-              /> */}
-
                 <CircleAvatarLetter
                   letterStr={mrc20Data.tokenName.substring(0, 1)}
                 />
@@ -417,7 +403,6 @@ export default function SendMrc20Page({ route }) {
                   {t("c_from")}
                 </Text>
                 <Text style={{ marginTop: 5, color: "#333", fontSize: 14 }}>
-                  {/* {metaletWallet.currentBtcWallet.getAddress()} */}
                   {btcAddress}
                 </Text>
               </View>
@@ -430,10 +415,10 @@ export default function SendMrc20Page({ route }) {
                     fontSize: 14,
                   }}
                 >
-                  {t("c_from")}
+                  {t("c_to")}
                 </Text>
                 <Text style={{ marginTop: 5, color: "#333", fontSize: 14 }}>
-                  {inputAddress}
+                  {inputAddress.trim()}
                 </Text>
               </View>
 
@@ -448,8 +433,7 @@ export default function SendMrc20Page({ route }) {
                   {t("c_amount")}
                 </Text>
                 <Text style={{ marginTop: 5, color: "#333", fontSize: 14 }}>
-                  {/* {parseFloat(inputAmount).toFixed(8)} */}
-                  {inputAmount}
+                  {inputAmount} {mrc20Data.tick}
                 </Text>
               </View>
 
@@ -497,7 +481,6 @@ export default function SendMrc20Page({ route }) {
                   event={() => {
                     setConfirmDailogState(false);
                     setIsShowVerify(true);
-                    // OpenModal();
                   }}
                 />
               </View>
@@ -764,9 +747,6 @@ export default function SendMrc20Page({ route }) {
                         if (feedModeType == feedModeCustom) {
                           const numericInput = text.replace(/[^0-9]/g, "");
                           setFeedReady(numericInput);
-                          // if (Platform.OS === "ios") {
-                          //   Keyboard.dismiss();
-                          // }
                         }
                       }}
                       value={feedReady}
@@ -783,8 +763,13 @@ export default function SendMrc20Page({ route }) {
               </TouchableWithoutFeedback>
 
               <TouchableWithoutFeedback
-                onPress={async () => {
-                  setFeed(feedReady);
+                onPress={() => {
+                  const parsed = Number(feedReady);
+                  if (!Number.isFinite(parsed) || parsed < 1) {
+                    ToastView({ text: t("c_invalid_fee_rate"), type: "error" });
+                    return;
+                  }
+                  setFeed(String(Math.floor(parsed)));
                   setIsShowFeed(false);
                 }}
               >
@@ -833,15 +818,12 @@ export default function SendMrc20Page({ route }) {
           eventCancel={() => {
             setIsShowVerify(false);
           }}
-          event={() => {
+          event={async () => {
             setIsShowVerify(false);
-
-            console.log("确认");
-
             if (walletMode === wallet_mode_cold) {
               sendColdBtcConfirm();
             } else {
-              OpenModal();
+              await OpenModal();
             }
           }}
         />
@@ -849,43 +831,28 @@ export default function SendMrc20Page({ route }) {
         {isScan ? (
           <QRScanner
             handleScan={(data) => {
-              setInputAddress("");
-              setInputAddress(data);
+              const clean = (data || "").trim().replace(/^bitcoin:/i, "").split("?")[0];
+              setInputAddress(clean);
+              updateNextButton(clean, inputAmount);
               setIsScan(false);
             }}
           />
         ) : (
           <View style={{ flex: 1 }}>
-            {/* title="Send MRC20" */}
             <TitleBar />
 
             <View
               style={{
                 justifyContent: "center",
-                // backgroundColor: "#fff",
                 margin: 20,
-                // borderRadius: 10,
                 alignItems: "center",
                 padding: 20,
               }}
             >
-              {/* <Image
-              source={require("../../../image/receive_btc_icon.png")}
-              style={{ width: 70, height: 70 }}
-            /> */}
-
-              {/* <CircleAvatarLetter
-              letterStr={mrc20Data.tokenName.substring(0, 1)}
-              widthC={70}
-              heightC={70}
-            /> */}
-
-              {mrc20Img != null && mrc20Img != "" ? (
+              {mrc20Img ? (
                 <CircleAvatar
                   imageUrl={mrc20Img}
-                  event={() => {
-                    // refreshData(item.name);
-                  }}
+                  event={() => {}}
                   widthC={65}
                   heightC={65}
                 />
@@ -926,32 +893,24 @@ export default function SendMrc20Page({ route }) {
                   placeholder={t("c_receive_address")}
                   value={inputAddress}
                   onChangeText={(text) => {
-                    setInputAddress(text.trim());
-                    if (text.length > 0 && inputAmount.length > 0) {
-                      setNextBtnColor("rgba(23, 26, 255, 1)");
-                    } else {
-                      setNextBtnColor("rgba(23, 26, 255, 0.5)");
-                    }
+                    const clean = text.trim();
+                    setInputAddress(clean);
+                    updateNextButton(clean, inputAmount);
                   }}
-                  onFocus={() => {
-                    // setIsInputAddressFcous(true);
-                    // setIsInputAmountFcous(false);
-                  }}
+                  onFocus={() => setIsInputAddressFcous(true)}
+                  onBlur={() => setIsInputAddressFcous(false)}
                   style={{
                     width: "100%",
                     backgroundColor: "transparent",
                     marginLeft: 10,
                     flex: 1,
-                    // textAlignVertical: "left",
                     paddingRight: 10,
                   }}
                 />
 
-                {/* <View style={{ position: "absolute", right: 0 ,bottom: 10,}}> */}
                 <TouchableWithoutFeedback
                   onPress={() => {
-                    if (isScan == false) {
-                      console.log("scan");
+                    if (!isScan) {
                       setIsScan(true);
                     }
                   }}
@@ -961,27 +920,7 @@ export default function SendMrc20Page({ route }) {
                     style={{ width: 20, height: 20, marginRight: 10 }}
                   />
                 </TouchableWithoutFeedback>
-                {/* </View> */}
               </View>
-
-              {/* 
-       <View style={{flexDirection: "row", marginTop: 20,}}>
-       <Text style={{ marginTop: 20, color: "#666", fontSize: 14 ,width:'100%',textAlign:'right'}}> Balance: 0.003234 SPACE</Text>
-       </View> */}
-
-              {/* 这个暂时不显示 */}
-              {/* <Text
-              style={{
-                marginTop: 40,
-                color: "#999",
-                fontSize: 13,
-                width: "100%",
-                textAlign: "right",
-                paddingRight: 5,
-              }}
-            >
-              Max:0.003234 BTC
-            </Text> */}
 
               <View
                 style={{
@@ -997,49 +936,44 @@ export default function SendMrc20Page({ route }) {
                 }}
               >
                 <TextInput
-                 placeholder={t("c_amount")}
+                  placeholder={t("c_amount")}
                   keyboardType={
-                    Platform.OS == "android" ? "numeric" : undefined
+                    Platform.OS == "android" ? "numeric" : "decimal-pad"
                   }
                   value={inputAmount}
                   onChangeText={(text) => {
-                    // const decimalPattern = /^\d*\.?\d{0,8}$/;
-                    const decimalPattern = new RegExp(
-                      `^\\d*\\.?\\d{0,${mrc20Data.decimals}}$`
-                    );
+                    const decimalPattern =
+                      tokenDecimals === 0
+                        ? /^\d*$/
+                        : new RegExp(`^\\d*\\.?\\d{0,${tokenDecimals}}$`);
 
-                    if (parseFloat(text) > mrc20Data.balance) {
-                      ToastView({
-                        text: "Insufficient balance",
-                        type: "error",
-                      });
+                    if (!decimalPattern.test(text)) {
                       return;
                     }
-                    if (Platform.OS === "android") {
-                      const decimalRegex = /^(\d+(\.\d*)?)?$/;
-                      if (
-                        decimalRegex.test(text) &&
-                        decimalPattern.test(text)
-                      ) {
-                        setInputAmount(text);
+
+                    if (text && text !== ".") {
+                      try {
+                        if (
+                          new Decimal(text).gt(
+                            new Decimal(String(mrc20Data.balance ?? "0"))
+                          )
+                        ) {
+                          ToastView({
+                            text: t("c_insufficient_funds"),
+                            type: "error",
+                          });
+                          return;
+                        }
+                      } catch {
+                        return;
                       }
-                    } else {
-                      if (decimalPattern.test(text)) {
-                        setInputAmount(text);
-                      }
-                      // setInputAmount(text);
                     }
 
-                    if (text.length > 0 && inputAddress.length > 0) {
-                      setNextBtnColor("rgba(23, 26, 255, 1)");
-                    } else {
-                      setNextBtnColor("rgba(23, 26, 255, 0.5)");
-                    }
+                    setInputAmount(text);
+                    updateNextButton(inputAddress, text);
                   }}
-                  onFocus={() => {
-                    // setIsInputAddressFcous(false);
-                    // setIsInputAmountFcous(true);
-                  }}
+                  onFocus={() => setIsInputAmountFcous(true)}
+                  onBlur={() => setIsInputAmountFcous(false)}
                   style={{
                     flex: 1,
                     backgroundColor: "transparent",
@@ -1048,13 +982,11 @@ export default function SendMrc20Page({ route }) {
                   }}
                 />
 
-                {/* <Text style={{ marginRight: 10, fontSize: 14, color: "#333" }}>
-                BTC
-              </Text> */}
-
                 <TouchableWithoutFeedback
                   onPress={() => {
-                    setInputAmount(mrc20Data.balance);
+                    const maxStr = String(mrc20Data.balance ?? "0");
+                    setInputAmount(maxStr);
+                    updateNextButton(inputAddress, maxStr);
                   }}
                 >
                   <Text
@@ -1074,7 +1006,7 @@ export default function SendMrc20Page({ route }) {
                 }}
               >
                 <Text style={{ color: grayNormalColor, fontSize: 14 }}>
-                {t("c_balance")}
+                  {t("c_balance")}
                 </Text>
                 <Text style={{ color: "#999", fontSize: 14 }}>
                   {mrc20Data.balance} {mrc20Data.tick}
@@ -1089,17 +1021,12 @@ export default function SendMrc20Page({ route }) {
                 }}
               >
                 <Text style={{ color: grayNormalColor, fontSize: 14 }}>
-                {t("c_pending")}
+                  {t("c_pending")}
                 </Text>
                 <Text style={{ color: "#999", fontSize: 14 }}>
                   {mrc20Data.unsafeBalance} {mrc20Data.tick}
                 </Text>
               </View>
-
-              {/* <View style={{ flexDirection: "row" ,justifyContent: "space-between" ,marginTop: 10}}>
-              <Text style={{ color: "#999" ,fontSize: 14}}>Pending</Text>
-              <Text style={{ color: "#999" ,fontSize: 14}}>0.00000546 TBC</Text>
-            </View> */}
 
               <TouchableWithoutFeedback
                 onPress={() => {
@@ -1114,7 +1041,7 @@ export default function SendMrc20Page({ route }) {
                   }}
                 >
                   <Text style={{ color: grayNormalColor, fontSize: 14 }}>
-                  {t("c_fee_rate")}
+                    {t("c_fee_rate")}
                   </Text>
                   <View style={{ flex: 1 }} />
                   <Text style={{ color: "#999", fontSize: 14 }}>
@@ -1128,7 +1055,6 @@ export default function SendMrc20Page({ route }) {
               </TouchableWithoutFeedback>
             </View>
 
-            {/* <View style={{ flex: 1 }} /> */}
             <View
               style={{
                 marginHorizontal: 20,
@@ -1139,24 +1065,17 @@ export default function SendMrc20Page({ route }) {
               <RoundSimButton
                 title={t("c_next")}
                 event={() => {
-                  if (!inputAddress) {
-                    ToastView({ text: "Please input address", type: "error" });
+                  if (!inputAddress.trim()) {
+                    ToastView({ text: t("c_invalid_address"), type: "error" });
                     return;
                   }
-
-                  if (!inputAmount) {
+                  if (!inputAmount.trim()) {
                     ToastView({ text: "Please input amount", type: "error" });
                     return;
                   }
-
-                  if (walletMode === wallet_mode_cold) {
-                    // sendColdBtc();
-                  } else {
+                  if (walletMode !== wallet_mode_cold) {
                     sendBtc();
                   }
-                  // sendBtc();
-                  // navigate('SendBtcConfirmPage')
-                  // setConfirmDailogState(true);
                 }}
                 roundStytle={{}}
                 textColor="#fff"

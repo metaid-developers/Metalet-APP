@@ -85,8 +85,8 @@ const actions = {
   autoPayment: { action: "AutoPayment", type: "authorize" },
   getPKHByPath:{ action: "GetPKHByPath", type: "query" },
   signTransaction:{ action: "SignTransaction", type: "authorize" },
-  eciesDecrypt:{ action: "EciesDecrypt", type: "query" },
-  eciesEncrypt:{ action: "EciesEncrypt", type: "query" },
+  eciesDecrypt:{ action: "EciesDecrypt", type: "authorize" },
+  eciesEncrypt:{ action: "EciesEncrypt", type: "authorize" },
 
 };
 

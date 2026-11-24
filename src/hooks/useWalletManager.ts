@@ -227,9 +227,9 @@ const useWalletManager = () => {
 
   const getWallets = useCallback(async () => {
     if (walletManager === null) {
-      // throw new Error("Wallet manager not initialized.");
+      return [];
     }
-    console.log("wallets", JSON.stringify(walletManager.getWallets()));
+    return walletManager.getWallets();
   }, [walletManager]);
 
   return {

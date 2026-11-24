@@ -98,7 +98,7 @@ export default function ColdAssetWalletPage() {
         updateNeedInitWallet(getRandomID());
         navigate("SplashPage");
         
-        console.log("walletBean", walletBean);
+
         
       }
     } catch (error) {

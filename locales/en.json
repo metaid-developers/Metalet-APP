@@ -119,5 +119,16 @@
   "n_web_response_notice": "You are about to visit a third party website, please ensure that the link is secure and reliable to avoid asset loss. At the same time, you accept that any use of the third party website by you will be subject to and governed by the terms of the third party Website. You agree that Metalet Wallet and its affiliates shall not be liable for any loss, damage or any other consequences arising from your use of the Third Party Website.",
   "n_web_response_title": "Jump prompt",
   "n_web_response_confirm": "Don't warn again",
-  "s_toolkit":"Toolkit"
+  "s_toolkit": "Toolkit",
+  "c_max_sendable": "Max Sendable",
+  "c_invalid_address": "Invalid recipient address",
+  "c_invalid_fee_rate": "Please enter a valid fee rate (>= 1)",
+  "c_insufficient_funds": "Insufficient spendable balance",
+  "c_insufficient_fee_title": "Insufficient Balance for Network Fee",
+  "c_insufficient_fee_notice": "Network fees are deducted from your spendable balance. You can send the maximum net amount after fees.",
+  "c_use_max_and_continue": "Send Max",
+  "c_min_btc_amount": "Minimum send amount is 0.00001 BTC (1000 sats)",
+  "c_broadcast_failed": "Transaction broadcast failed",
+  "w_dapp_verify_notice": "Verify password to authorize DApp request",
+  "w_view_tx_details": "View Transaction Details"
 }

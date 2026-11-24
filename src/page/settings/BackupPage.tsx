@@ -46,13 +46,12 @@ export default function BackupPage() {
           setMvcPath(item.mvcTypes.toString());
           setIsShowBackUp(true);
           const wallets = await getWalletBeans();
-          const wallet = wallets.find((itemWallet) => {
-            console.log(itemWallet.mnemonic);
-            if (itemWallet.mnemonic == item.mnemonic) {
-              return itemWallet;
-            }
-          });
-          wallet.isBackUp = true;
+          const wallet = wallets.find(
+            (itemWallet) => itemWallet.id === item.id || itemWallet.mnemonic === item.mnemonic
+          );
+          if (wallet) {
+            wallet.isBackUp = true;
+          }
           await AsyncStorageUtil.updateItem(wallets_key, wallets);
           getWalletData();
         }}
@@ -120,10 +119,19 @@ export default function BackupPage() {
               {walletBackUp}
             </Text>
 
-            <TouchableWithoutFeedback onPress={()=>{
-              setIsShowBackUp(false)
-               Clipboard.setString(walletBackUp);
-               ToastView({ text: "Copy Successful" });
+            <TouchableWithoutFeedback onPress={async () => {
+              const copiedPhrase = walletBackUp;
+              setIsShowBackUp(false);
+              await Clipboard.setStringAsync(copiedPhrase);
+              ToastView({ text: "Copied (auto-clears in 60s)" });
+              setTimeout(async () => {
+                try {
+                  const currentClip = await Clipboard.getStringAsync();
+                  if (currentClip === copiedPhrase) {
+                    await Clipboard.setStringAsync("");
+                  }
+                } catch {}
+              }, 60000);
             }}>
                <View style={{ flexDirection: "row" ,alignItems:'center',marginTop: 20 }}>
               <Text style={[metaStyles.grayTextdefault66,]}>

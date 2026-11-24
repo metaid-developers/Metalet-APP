@@ -1,3 +1,4 @@
+import Decimal from "decimal.js";
 import {
   AddressType,
   BtcWallet,
@@ -19,6 +20,10 @@ import {
   wallet_mode_cold,
   wallet_mode_observer,
 } from "./AsyncStorageUtil";
+import {
+  hasWalletPasswordSet,
+  verifyWalletPasswordWithRateLimit,
+} from "./SecureWalletStorage";
 import MetaletWallet from "../wallet/MetaletWallet";
 import { removeTrailingZeros } from "./StringUtils";
 import { fetchMvcFtPrice } from "../api/metaletservice";
@@ -78,16 +83,11 @@ export async function setCurrentStorageWallet(
   mvcPath: number
 ) {
   const wallets = await getWalletBeans();
-  const wallet = wallets.find((itemWallet) => {
-    console.log(itemWallet.mnemonic);
-    if (itemWallet.id == walletBean.id) {
-      return itemWallet;
-    }
-  });
-  wallet.mvcTypes = mvcPath;
-  await AsyncStorageUtil.updateItem(wallets_key, wallets);
-
-  // await AsyncStorageUtil.setItem(CurrentWalletIDKey, walletBean.id);
+  const wallet = wallets.find((itemWallet) => itemWallet.id == walletBean.id);
+  if (wallet) {
+    wallet.mvcTypes = mvcPath;
+    await AsyncStorageUtil.updateItem(wallets_key, wallets);
+  }
 }
 
 //   export async function setCurrentAccount(account:AccountsOptions) {
@@ -108,20 +108,12 @@ export async function getCurrentWalletSeed() {
 }
 
 export async function isNoWalletPassword(): Promise<boolean> {
-  const password = await storage.get(wallet_password_key);
-  // const password = await AsyncStorageUtil.getItem(wallet_password_key);
-  console.log("isNoWalletPassword", password);
-
-  if (password == null) {
-    return true;
-  } else {
-    return false;
-  }
+  const hasPassword = await hasWalletPasswordSet();
+  return !hasPassword;
 }
 
 export async function isNoStorageWallet(): Promise<boolean> {
   const wallets: WalletBean[] = await storage.get(wallets_key);
-  // const wallets = await AsyncStorageUtil.getItem(wallets_key);
 
   if (Array.isArray(wallets) && wallets.length > 0) {
     return false;
@@ -134,13 +126,8 @@ export async function getStorageWallets() {
 }
 
 export async function verifyPassword(password: string): Promise<boolean> {
-  const passwordLocal = await storage.get(wallet_password_key);
-  // const passwordLocal = await AsyncStorageUtil.getItem(wallet_password_key);
-  if (passwordLocal == password) {
-    return true;
-  } else {
-    return false;
-  }
+  const result = await verifyWalletPasswordWithRateLimit(password);
+  return result.status === "ok";
 }
 
 export async function getWalletNetwork(chain?: Chain): Promise<string> {
@@ -213,12 +200,30 @@ export async function changeCurrentWalletAddressType(
 }
 
 ///////////utils
-export function parseToSpace(space: string) {
-  return (parseFloat(space) / 100000000).toFixed(8);
+export function parseToSpace(space: string | number) {
+  try {
+    if (space === undefined || space === null || space === "") {
+      return "0.00000000";
+    }
+    return new Decimal(space).div(100000000).toFixed(8);
+  } catch {
+    return "0.00000000";
+  }
 }
 
-export function parseToSat(space: string) {
-  return Math.floor(parseFloat(space) * 100000000);
+export function parseToSat(space: string | number) {
+  try {
+    if (space === undefined || space === null || space === "") {
+      return 0;
+    }
+    const trimmed = String(space).trim();
+    if (!trimmed || Number.isNaN(Number(trimmed))) {
+      return 0;
+    }
+    return new Decimal(trimmed).mul(100000000).round().toNumber();
+  } catch {
+    return 0;
+  }
 }
 
 export function getRandomID() {
@@ -226,18 +231,27 @@ export function getRandomID() {
 }
 
 //sat to space
-export function formatToDecimal(amount: number, precision: number) {
-  // 将整数转换为浮点数并除以10的精度次方
-  const divisor = Math.pow(10, precision);
-  const formattedAmount = (amount / divisor).toFixed(precision);
-  return removeTrailingZeros(formattedAmount);
+export function formatToDecimal(amount: number | string, precision: number) {
+  try {
+    const divisor = new Decimal(10).pow(precision);
+    const formattedAmount = new Decimal(amount || 0).div(divisor).toFixed(precision);
+    return removeTrailingZeros(formattedAmount);
+  } catch {
+    return "0";
+  }
 }
 
 //space to sat
-export function caculateToSatDecimal(amount: number, precision: number) {
-  const divisor = Math.pow(10, precision);
-  const formattedAmount = (amount * divisor).toFixed(precision);
-  return removeTrailingZeros(formattedAmount);
+export function caculateToSatDecimal(amount: number | string, precision: number) {
+  try {
+    const multiplier = new Decimal(10).pow(precision);
+    return new Decimal(amount || 0)
+      .mul(multiplier)
+      .toDecimalPlaces(0, Decimal.ROUND_FLOOR)
+      .toFixed(0);
+  } catch {
+    return "0";
+  }
 }
 
 /////////// fuction
@@ -256,6 +270,8 @@ export async function goToWebScan(chain: string, linkTx: string) {
     } else {
       url = "https://mempool.space/tx/" + linkTx;
     }
+  } else if (chain == "doge") {
+    url = "https://dogechain.info/tx/" + linkTx;
   }
 
   console.log("url", url);

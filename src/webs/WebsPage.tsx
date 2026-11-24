@@ -1,7 +1,6 @@
 import WebView from "react-native-webview";
 import { ActionType } from "./actions/types";
 import { injectedJavaScript } from "./inject";
-import CloseIcon from "@/components/icons/CloseIcon";
 import { createElement, ComponentType, useCallback } from "react";
 import actionDispatcher from "./actions/action-dispatcher";
 import React, { useEffect, useRef, useState } from "react";
@@ -23,30 +22,34 @@ import {
   Keyboard,
   BackHandler,
 } from "react-native";
-import { CircleAvatarLetter, LoadingModal, ToastView } from "@/constant/Widget";
+import {
+  CircleAvatarLetter,
+  LoadingModal,
+  ToastView,
+  VerifyModal,
+} from "@/constant/Widget";
 import { LinearGradient } from "expo-linear-gradient";
 import MaskedView from "@react-native-masked-view/masked-view";
 import {
-  inputNormalBgColor,
   litterWhittleBgColor,
   metaStyles,
   themeColor,
 } from "@/constant/Constants";
-import * as ECDH from "@/webs/actions/common/ecdh";
 import { useTranslation } from "react-i18next";
 import { Line } from "react-native-svg";
-import AsyncStorage from "@react-native-async-storage/async-storage";
 import {
   AsyncStorageUtil,
-  createStorage,
   no_notice_key,
 } from "@/utils/AsyncStorageUtil";
 import { useFocusEffect } from "@react-navigation/native";
+import connector from "@/lib/connector";
+import { getCurrentAccountId } from "@/lib/account";
 import {
-  AutoPaymentAdd,
-  AutoPaymentAmountKey,
-  AutoPaymentListKey,
-} from "./actions/auto-payment";
+  extractTrustedHostFromUrl,
+  isAllowedWebViewUrl,
+  normalizeDappUrl,
+  sanitizeDappIconUrl,
+} from "./utils/urlSecurity";
 
 interface Message {
   host: string;
@@ -57,18 +60,60 @@ interface Message {
   action: `${string}-${ActionType}`;
 }
 
+// Queries that access wallet balances, UTXOs, extended pubkeys, or payment/key operations require prior connection.
+const CONNECTION_REQUIRED_QUERIES = new Set([
+  "GetXPublicKey",
+  "GetPKHByPath",
+  "GetUtxos",
+  "GetBTCUtxos",
+  "GetBalance",
+  "GetBTCBalance",
+  "GetTokenBalance",
+  "AddSafeUtxo",
+  "SmallPay",
+  "PushPsbt",
+  "SaveBase64Image",
+]);
+
+// High-risk authorize actions that spend funds, sign transactions/PSBTs, or grant auto-payment require PIN check.
+const PIN_REQUIRED_AUTHORIZE_ACTIONS = new Set([
+  "SignBTCPsbt",
+  "BTCTransfer",
+  "Transfer",
+  "TokenTransfer",
+  "Pay",
+  "SignTransaction",
+  "SignTransactions",
+  "UnlockP2PKHInput",
+  "SignPartialTx",
+  "Inscribe",
+  "MRC20Deploy",
+  "MRC20Mint",
+  "MRC20Transfer",
+  "MRC20TransferWithInscribe",
+  "TransferNFT",
+  "AutoPayment",
+  "Merge",
+  "EciesDecrypt",
+]);
+
 export default function WebsPage(props) {
   const [canGoBack, setCanGoBack] = useState(false);
-  const webViewRef = useRef(null);
-  const url = props.route.params.url;
-  const [uri, setURI] = useState(url);
-  const [uriReady, setReadyURI] = useState("");
-  const [icon, setIcon] = useState("");
+  const webViewRef = useRef<WebView | null>(null);
+  const rawRouteUrl = props.route?.params?.url;
+  const initialSafeUrl = normalizeDappUrl(rawRouteUrl) || "";
+  const [uri, setURI] = useState(initialSafeUrl);
+  const [uriReady, setReadyURI] = useState(initialSafeUrl);
+  const currentTrustedUrlRef = useRef<string>(initialSafeUrl);
+  const [icon, setIcon] = useState(
+    sanitizeDappIconUrl(props.route?.params?.icon)
+  );
   const [host, setHost] = useState("");
   const [actionName, setActionName] = useState("");
-  const [descriptions, setDescriptions] = useState([]);
+  const [descriptions, setDescriptions] = useState<string[]>([]);
   const [actionMsg, setActionMsg] = useState<Message>();
   const [modalVisible, setModalVisible] = useState(false);
+  const [isShowDappVerify, setIsShowDappVerify] = useState(false);
   const [needEstimated, setNeedEstimated] = useState(false);
   const [isFocusEdit, setIsFocusEdit] = useState(false);
   const [componentInfo, setComponentInfo] = useState<{
@@ -77,67 +122,42 @@ export default function WebsPage(props) {
       params: object;
       ref?: React.MutableRefObject<any>;
     }>;
-  }>(null);
-  let actionMsg2;
+  } | null>(null);
 
   const metaidComponentRef = useRef<{
-    getEstimatedData: () => null;
+    getEstimatedData: () => any;
   } | null>(null);
 
   const [isShowLoading, setIsShowLoading] = useState(false);
   const [isShowWebNotice, setIsShowWebNotice] = useState(false);
   const { t } = useTranslation();
   const [isAgree, setIsAgree] = useState(false);
-  const storage = createStorage();
 
-  
   useEffect(() => {
-    console.log(
-      "WebsPage useEffect读取到的初始化传入链接： ",
-      props.route.params.url
-    );
-    if (!props.route.params?.url) {
-    // if (!url) {
+    const safeNextUrl = normalizeDappUrl(props.route?.params?.url);
+    if (!safeNextUrl) {
       navigate("DappsPage");
-    } else {
-      // if (props.route.url && props.route.params.url !== uri) {
-     if (url && url !== uri) {
-      setURI(props.route.params?.url);
-      setReadyURI(props.route.params?.url);
-      setIcon(props.route.params.icon);
+      return;
     }
+    if (safeNextUrl !== uri) {
+      currentTrustedUrlRef.current = safeNextUrl;
+      setURI(safeNextUrl);
+      setReadyURI(safeNextUrl);
+      setIcon(sanitizeDappIconUrl(props.route?.params?.icon));
     }
     initData();
-
-    // const backHandler = BackHandler.addEventListener(
-    //   "hardwareBackPress",
-    //   () => {
-    //     console.log("WebView back button pressed");
-    //     if (webViewRef.current) {
-    //       webViewRef.current.goBack();
-    //       return true; // 阻止直接退出 App
-    //     }
-    //     return false; // 执行默认返回
-    //   }
-    // );
-    // return () => backHandler.remove();
-
-  // }, []);
-   }, [url]);
+  }, [rawRouteUrl]);
 
   useFocusEffect(
     useCallback(() => {
       const onBackPress = () => {
         if (canGoBack && webViewRef.current) {
-          console.log("Back button pressed on focused screen11111111111");
           webViewRef.current.goBack();
-          return true; // 阻止直接退出 App
+          return true;
         } else {
-          console.log("Back button pressed on focused screen222222");
           goBack();
+          return true;
         }
-        console.log("Back button pressed on focused screen");
-        // return true;
       };
 
       const subscription = BackHandler.addEventListener(
@@ -147,221 +167,235 @@ export default function WebsPage(props) {
       return () => subscription.remove();
     }, [canGoBack])
   );
+
   async function initData() {
-    const isShowNotice = await AsyncStorageUtil.getItem(no_notice_key);
-    // const isShowNotice = false;
-    console.log("isShowNotice", isShowNotice);
-
-    setIsAgree(isShowNotice);
+    const storedNoNotice = await AsyncStorageUtil.getItem(no_notice_key);
+    setIsAgree(Boolean(storedNoNotice));
   }
-  const onError = ({ nativeEvent }) => {
-    console.log("webView 加载错误信息");
 
-    console.log("onError", nativeEvent);
+  const onError = ({ nativeEvent }) => {
+    console.warn("WebView load error:", nativeEvent?.description);
+  };
+
+  const postMessage = (message: string) => {
+    webViewRef.current?.postMessage(message);
+  };
+
+  const replyToDapp = (nonce: string | undefined, data: unknown) => {
+    if (!nonce) return;
+    postMessage(
+      JSON.stringify({
+        nonce,
+        data,
+      })
+    );
   };
 
   const handlerMessage = async (
-    message: Message & { type: string; data: unknown }
+    rawMessage: Message & { type?: string; data?: unknown },
+    nativeEventUrl?: string
   ) => {
-    // console.log("handlerMessage", JSON.stringify(message));
-
-    if (message.type === "Console") {
-      console.info(`[Console] ${JSON.stringify(message.data)}`);
+    if (!rawMessage || typeof rawMessage !== "object") return;
+    if (rawMessage.type === "Console") {
       return;
     }
-    let [actionName, actionType] = message.action.split("-");
-    // console.log("actionName", actionName);
-    // console.log("actionType", actionType);
-
-    if (actionName === "ECDH") {
-      actionType = "query";
-    }
-    // if (actionName === "Transfer") {
-    //   console.log("message", message);
-    // }
-
-    if (actionName === "Connect") {
-      message.params.icon = message.icon;
+    if (
+      rawMessage.channel !== "to-metaidwallet" ||
+      typeof rawMessage.action !== "string"
+    ) {
+      return;
     }
 
-    actionMsg2 = message;
+    // Derive the REAL origin host from the native WebView URL, never trusting webpage-supplied `message.host`.
+    const trustedHost =
+      extractTrustedHostFromUrl(nativeEventUrl) ||
+      extractTrustedHostFromUrl(currentTrustedUrlRef.current);
 
-    // console.log("actionMsg2 执行111 ", JSON.stringify(actionMsg2));
+    if (!trustedHost) {
+      replyToDapp(rawMessage.nonce, {
+        error: "Untrusted or unsupported page origin",
+      });
+      return;
+    }
+
+    const safeIcon = sanitizeDappIconUrl(rawMessage.icon);
+    const message: Message = {
+      ...rawMessage,
+      host: trustedHost,
+      icon: safeIcon,
+      params:
+        rawMessage.params && typeof rawMessage.params === "object"
+          ? { ...rawMessage.params }
+          : {},
+    };
+
+    let [rawActionName, actionType] = message.action.split("-") as [
+      string,
+      ActionType | string
+    ];
+
+    const accountId = await getCurrentAccountId();
+    const isSiteConnected = accountId
+      ? await connector.isConnected(accountId, trustedHost)
+      : false;
+
+    // ECDH: only allow silent MetaID m/100' ECDH if this exact host is already connected by the user;
+    // otherwise require explicit user authorization modal first.
+    if (rawActionName === "ECDH") {
+      actionType = isSiteConnected ? ActionType.Query : ActionType.Authorize;
+    }
+
+    if (rawActionName === "Connect") {
+      message.params.icon = safeIcon;
+    }
 
     if (actionType === ActionType.Authorize) {
-      // console.log("actionMsg2 执行222 " + actionName);
-
-      // console.log("message", message);
-      setActionMsg(message);
-      setModalVisible(true);
-      if (message.icon) {
-        setIcon(message.icon);
+      try {
+        const { title, descriptions, component, needEstimated } =
+          actionDispatcher(rawActionName, ActionType.Authorize);
+        setActionMsg(message);
+        if (safeIcon) {
+          setIcon(safeIcon);
+        }
+        setHost(trustedHost);
+        setActionName(title);
+        setComponentInfo({ component, params: message.params });
+        setDescriptions(descriptions || []);
+        setNeedEstimated(Boolean(needEstimated));
+        setModalVisible(true);
+      } catch (e: any) {
+        replyToDapp(message.nonce, {
+          error: e?.message || `Unsupported action: ${rawActionName}`,
+        });
       }
-      setHost(message.host);
-      const { title, descriptions, component, needEstimated } =
-        actionDispatcher(actionName, actionType);
-      // console.log(
-      //   "actionMsg2 执行333 ",
-      //   title,
-      //   descriptions,
-      //   component,
-      //   needEstimated
-      // );
-      setActionName(title);
-      setComponentInfo({ component, params: message.params });
-      setDescriptions(descriptions);
-      setNeedEstimated(needEstimated);
-      // console.log("actionMsg2 执行333");
-
-      // console.log("actionDispatcher", JSON.stringify(actionDispatcher(actionName, actionType)));
-
-      // console.log("params", JSON.stringify(message.params));
     } else if (actionType === ActionType.Query) {
-      // console.log("query1111 :", actionName);
+      if (CONNECTION_REQUIRED_QUERIES.has(rawActionName) && !isSiteConnected) {
+        replyToDapp(message.nonce, {
+          error: "Wallet is not connected to this site",
+        });
+        return;
+      }
 
       try {
-        const { process } = actionDispatcher(actionName, ActionType.Query);
-        // console.log("query2222 :", actionName, message.params, message.host);
-
-        const data = await process(message.params, message.host);
-
-        // console.log("query :", data);
-
-        if (data !== undefined) {
-          if (message && message.nonce) {
-            postMessage(
-              JSON.stringify({
-                data,
-                nonce: message.nonce,
-              })
-            );
-          }
-        } else {
-          console.log("query error", actionName);
-        }
-      } catch (e) {
-        console.log("query2222 :", e);
-        console.log("error actionName : " + actionName);
+        const { process } = actionDispatcher(rawActionName, ActionType.Query);
+        const data = await process(message.params, trustedHost);
+        replyToDapp(
+          message.nonce,
+          data !== undefined ? data : { error: `Empty response for ${rawActionName}` }
+        );
+      } catch (e: any) {
+        replyToDapp(message.nonce, {
+          error: e?.message || String(e),
+        });
       }
     }
   };
 
-  const cancelAction = async () => {
-    postMessage(
-      JSON.stringify({
-        nonce: actionMsg.nonce,
-        data: {
-          status: "canceled",
-        },
-      })
-    );
+  const cancelAction = () => {
+    if (actionMsg?.nonce) {
+      replyToDapp(actionMsg.nonce, {
+        status: "canceled",
+        error: "User rejected the request",
+      });
+    }
+    setIsShowDappVerify(false);
     setModalVisible(false);
   };
 
-  const errorAction = async (errorMessage) => {
-    postMessage(
-      JSON.stringify({
-        nonce: actionMsg.nonce,
-        data: {
-          status: errorMessage,
-          info: errorMessage,
-        },
-      })
-    );
+  const errorAction = (errorMessage: string) => {
+    if (actionMsg?.nonce) {
+      replyToDapp(actionMsg.nonce, {
+        status: errorMessage,
+        info: errorMessage,
+        error: errorMessage,
+      });
+    }
+    setIsShowDappVerify(false);
     setModalVisible(false);
+  };
+
+  const executeConfirmedAuthorize = async () => {
+    if (!actionMsg || !componentInfo) return;
+    setIsShowLoading(true);
+    try {
+      const [rawActionName] = actionMsg.action.split("-");
+      const { process } = actionDispatcher(rawActionName, ActionType.Authorize);
+      const data = await process(componentInfo.params, actionMsg.host);
+      setIsShowLoading(false);
+      replyToDapp(actionMsg.nonce, data);
+      setModalVisible(false);
+    } catch (e: any) {
+      setIsShowLoading(false);
+      const msg = e?.message || String(e);
+      ToastView({ text: msg, type: "error", time: 3000 });
+      errorAction(msg);
+    }
   };
 
   const confirmAction = async () => {
-    try {
-      // const resutl = ECDH.process({
-      //   path: "m/100'/0'/0'/0/0",
-      //   externalPubKey:
-      //     "04782a9b4046f88a8fd717ed4bdf632aca5bcef29b7547506c2a58aef2e47fbc5ad87e7796361773c5deb511eb26e6c65819aabb1d2272aa3a1bd4a1d0107935d6",
-      // });
+    if (!actionMsg) return;
+    const [rawActionName, actionType] = actionMsg.action.split("-");
 
-      // console.log("creatorPubkey：" + (await resutl).creatorPubkey);
-      // console.log("ecdhPubKey ：" + (await resutl).ecdhPubKey);
-      // console.log("externalPubKey：" + (await resutl).externalPubKey);
-      // console.log("sharedSecret：" + (await resutl).sharedSecret);
-
-      const [actionName, actionType] = actionMsg.action.split("-");
-      console.log("actionName ", actionName);
-
-      if (actionType === ActionType.Authorize && needEstimated) {
-        const data = metaidComponentRef.current.getEstimatedData();
-
+    if (actionType === ActionType.Authorize && needEstimated) {
+      setIsShowLoading(true);
+      try {
+        const data = metaidComponentRef.current?.getEstimatedData();
         const { nextComponent, estimate } = actionDispatcher(
-          actionName,
+          rawActionName,
           ActionType.Authorize
         );
-
-        try {
-          const params = await estimate(data);
-
-          setNeedEstimated(false);
-          setComponentInfo({ component: nextComponent, params });
-          // console.log("params 设置参数完成：", params);
-          setIsShowLoading(false);
-        } catch (e) {
-          console.log("调用报错是铭刻：" + e);
-          setModalVisible(false);
-          ToastView({ text: e.toString(), type: "error", time: 3000 });
-          // cancelAction();
-          errorAction(e.toString());
-          throw e.toString();
-        }
-      } else {
-        try {
-          // console.log("进行下一步处理", actionName);
-          const { process } = actionDispatcher(
-            actionName,
-            actionType as ActionType
-          );
-          // console.log("confirmAction params", componentInfo.params);
-          // console.log("actionName 执行4444 ", componentInfo.params);
-          const data = await process(componentInfo.params, actionMsg.host);
-          setIsShowLoading(false);
-
-          postMessage(
-            JSON.stringify({
-              data,
-              nonce: actionMsg.nonce,
-            })
-          );
-          setModalVisible(false);
-        } catch (e) {
-          console.log("调用报错" + e);
-          setModalVisible(false);
-          ToastView({ text: e.toString(), type: "error", time: 3000 });
-          // cancelAction();
-          errorAction(e.toString());
-          throw e.toString();
-        }
+        const params = await estimate(data);
+        setNeedEstimated(false);
+        setComponentInfo({ component: nextComponent, params });
+        setIsShowLoading(false);
+      } catch (e: any) {
+        setIsShowLoading(false);
+        const msg = e?.message || String(e);
+        ToastView({ text: msg, type: "error", time: 3000 });
+        errorAction(msg);
       }
-    } catch (e) {
-      setIsShowLoading(false);
-      // alert(e);
-      // ToastView({ text: "Please input address", type: "error" });
-      ToastView({ text: e.toString(), type: "error", time: 5000 });
+      return;
     }
-  };
 
-  const postMessage = async (message: unknown) => {
-    // console.log("postMessage", message);
+    if (PIN_REQUIRED_AUTHORIZE_ACTIONS.has(rawActionName)) {
+      setIsShowDappVerify(true);
+      return;
+    }
 
-    webViewRef.current.postMessage(message);
+    await executeConfirmedAuthorize();
   };
 
   const handleNavigationStateChange = (navState) => {
-    console.log("handleNavigationStateChange", navState.canGoBack);
-    setCanGoBack(navState.canGoBack);
-    setReadyURI(navState.url);
-    setURI(navState.url);
+    setCanGoBack(Boolean(navState.canGoBack));
+    if (isAllowedWebViewUrl(navState.url)) {
+      currentTrustedUrlRef.current = navState.url;
+      setReadyURI(navState.url);
+      setURI(navState.url);
+    }
   };
 
-    if (! props.route.params.url) {
-    return <View><Text>Loading...</Text></View>;
+  const applyNewUrlInput = (targetRaw: string) => {
+    const normalized = normalizeDappUrl(targetRaw);
+    if (!normalized) {
+      ToastView({
+        text: "Only valid http(s) URLs are supported",
+        type: "error",
+      });
+      return;
+    }
+    currentTrustedUrlRef.current = normalized;
+    setReadyURI(normalized);
+    setURI(normalized);
+  };
+
+  if (!initialSafeUrl) {
+    return (
+      <View style={{ flex: 1, justifyContent: "center", alignItems: "center" }}>
+        <Text>Redirecting...</Text>
+      </View>
+    );
   }
+
   return (
     <TouchableWithoutFeedback
       onPress={() => {
@@ -377,7 +411,24 @@ export default function WebsPage(props) {
             setIsShowLoading(false);
           }}
         />
-        <Modal animationType="slide" visible={modalVisible}>
+
+        {/* Wallet PIN check before executing sensitive DApp spending/signing actions */}
+        <VerifyModal
+          isShow={isShowDappVerify}
+          eventCancel={() => {
+            setIsShowDappVerify(false);
+          }}
+          event={() => {
+            setIsShowDappVerify(false);
+            executeConfirmedAuthorize();
+          }}
+        />
+
+        <Modal
+          animationType="slide"
+          visible={modalVisible && !isShowDappVerify}
+          onRequestClose={cancelAction}
+        >
           <SafeAreaView
             style={{ flex: 1, margin: Platform.OS === "ios" ? 30 : 0 }}
           >
@@ -439,9 +490,9 @@ export default function WebsPage(props) {
 
               <Text
                 style={{
-                  fontSize: 14, // text-sm ≈ 14px
-                  color: "#6B7280", // text-gray-500 ≈ #6B7280
-                  paddingVertical: 24, // py-6 ≈ 24px
+                  fontSize: 14,
+                  color: "#6B7280",
+                  paddingVertical: 16,
                 }}
               >
                 {`${host} would like to:`}
@@ -449,16 +500,16 @@ export default function WebsPage(props) {
 
               <ScrollView
                 style={{
-                  overflow: "scroll", // overflow-y-auto -> overflow: 'scroll' for vertical scrolling
-                  borderRadius: 8, // rounded-lg -> rounded large (8px)
-                  backgroundColor: "#F9FAFB", // bg-gray-50 -> light gray (#F9FAFB)
-                  width: "100%", // w-full -> full width
+                  overflow: "scroll",
+                  borderRadius: 8,
+                  backgroundColor: "#F9FAFB",
+                  width: "100%",
                 }}
               >
                 <View
                   style={{
-                    padding: 16, // p-4 -> padding of 16px
-                    gap: 8, // space-y-2 -> vertical space between elements (2 * 4px = 8px)
+                    padding: 16,
+                    gap: 8,
                   }}
                 >
                   {componentInfo
@@ -469,7 +520,9 @@ export default function WebsPage(props) {
                           ref: needEstimated ? metaidComponentRef : undefined,
                         },
                         <View style={{ gap: 8 }}>
-                          <Text style={{ fontSize: 16 }}>{actionName}</Text>
+                          <Text style={{ fontSize: 16, fontWeight: "600" }}>
+                            {actionName}
+                          </Text>
                           {(descriptions || []).map((description, index) => (
                             <View
                               key={index}
@@ -496,51 +549,50 @@ export default function WebsPage(props) {
                   flexDirection: "row",
                   alignItems: "center",
                   justifyContent: "center",
-                  paddingTop: 24, // pt-6 对应 24px
-                  paddingBottom: 48, // pb-12 对应 48px
+                  paddingTop: 24,
+                  paddingBottom: 48,
                   width: "100%",
-                  gap: 8, // gap-2 对应 8px
+                  gap: 8,
                 }}
               >
                 <Pressable
                   onPress={cancelAction}
                   style={{
-                    width: 120, // w-[120px] 对应 120px
-                    borderRadius: 24, // rounded-3xl 通常对应的边角圆度是 24px
-                    backgroundColor: "#ADD8E6", // bg-blue-light 对应的浅蓝色 (可以根据具体颜色修改)
-                    paddingVertical: 16, // py-4 对应的上下内边距是 16px
+                    width: 120,
+                    borderRadius: 24,
+                    backgroundColor: "#ADD8E6",
+                    paddingVertical: 16,
                   }}
                 >
                   <Text
                     style={{
-                      textAlign: "center", // text-center 对应 `textAlign: 'center'`
-                      fontSize: 12, // text-sm 对应字体大小，通常为 12px
-                      color: "#1E40AF", // text-blue-primary 对应的蓝色 (#1E40AF) 可以根据你的设计系统修改
+                      textAlign: "center",
+                      fontSize: 12,
+                      color: "#1E40AF",
                     }}
                   >
-                    Cancel
+                    {t("c_cancel")}
                   </Text>
                 </Pressable>
                 <Pressable
                   onPress={() => {
-                    setIsShowLoading(true);
                     confirmAction();
                   }}
                   style={{
-                    width: 120, // w-[120px] 对应的宽度
-                    borderRadius: 30, // rounded-3xl 对应的圆角，通常为 30px
-                    backgroundColor: "#1E40AF", // bg-blue-primary 对应的蓝色背景 (#1E40AF) 可以根据你的设计系统修改
-                    paddingVertical: 16, // py-4 对应的垂直内边距，通常为 16px
+                    width: 120,
+                    borderRadius: 30,
+                    backgroundColor: "#1E40AF",
+                    paddingVertical: 16,
                   }}
                 >
                   <Text
                     style={{
-                      textAlign: "center", // text-center 对应的文本居中
-                      fontSize: 12, // text-sm 对应的小字体，通常为 12px
-                      color: "white", // text-white 对应的白色字体
+                      textAlign: "center",
+                      fontSize: 12,
+                      color: "white",
                     }}
                   >
-                    {needEstimated ? "Next" : "Confirm"}
+                    {needEstimated ? t("c_next") : t("c_confirm")}
                   </Text>
                 </Pressable>
               </View>
@@ -578,7 +630,6 @@ export default function WebsPage(props) {
                 {t("n_web_response_title")}
               </Text>
               <Line />
-              {/* metaStyles.defaultText, */}
               <ScrollView>
                 <Text
                   style={[
@@ -628,7 +679,6 @@ export default function WebsPage(props) {
                   </TouchableWithoutFeedback>
                 )}
 
-                {/* <Image  style={{width:15}} source={require("../../image/metalet_wallet_check_normal_icom.png")} /> */}
                 <Text style={[metaStyles.defaultText, { marginTop: 0 }]}>
                   {t("n_web_response_confirm")}
                 </Text>
@@ -637,7 +687,7 @@ export default function WebsPage(props) {
                 style={{ flexDirection: "row", justifyContent: "space-around" }}
               >
                 <TouchableWithoutFeedback
-                  onPress={async () => {
+                  onPress={() => {
                     setIsShowWebNotice(false);
                   }}
                 >
@@ -651,14 +701,11 @@ export default function WebsPage(props) {
                   </Text>
                 </TouchableWithoutFeedback>
                 <TouchableWithoutFeedback
-                  onPress={async () => {
+                  onPress={() => {
                     setIsShowWebNotice(false);
-                    setURI(uriReady);
-                    console.log("uriReady", uriReady);
-                    console.log("uri", uri);
                     setIsFocusEdit(false);
                     Keyboard.dismiss();
-                    if (webViewRef.current) webViewRef.current.reload();
+                    applyNewUrlInput(uriReady);
                   }}
                 >
                   <Text
@@ -693,18 +740,6 @@ export default function WebsPage(props) {
               style={{ width: 22, height: 22 }}
             />
           </TouchableWithoutFeedback>
-          {/* <Text
-          style={{
-            backgroundColor: litterWhittleBgColor,
-            flex: 1,
-            padding: 10,
-            borderRadius: 10,
-            overflow: "hidden",
-          }}
-          numberOfLines={1}
-        >
-          {uri}
-        </Text> */}
 
           <TextInput
             style={{
@@ -715,9 +750,10 @@ export default function WebsPage(props) {
               overflow: "hidden",
             }}
             numberOfLines={1}
+            autoCapitalize="none"
+            autoCorrect={false}
             value={uriReady}
             onFocus={() => {
-              // setFeedModeType(feedModeCustom);
               setIsFocusEdit(true);
             }}
             onChangeText={(text) => setReadyURI(text)}
@@ -728,41 +764,34 @@ export default function WebsPage(props) {
               if (isFocusEdit == false) {
                 if (webViewRef.current) webViewRef.current.reload();
               } else {
-                console.log("uriReady进入加载");
                 setIsFocusEdit(false);
                 Keyboard.dismiss();
 
+                if (!normalizeDappUrl(uriReady)) {
+                  ToastView({
+                    text: "Only valid http(s) URLs are supported",
+                    type: "error",
+                  });
+                  return;
+                }
+
                 if (isAgree) {
-                  setURI(uriReady);
-                  if (webViewRef.current) webViewRef.current.reload();
+                  applyNewUrlInput(uriReady);
                 } else {
                   setIsShowWebNotice(true);
                 }
-
-                // if (uriReady.trim()) {
-                //   const newUrl = uriReady.trim();
-                //   // 检查是否需要添加协议头
-                //   if (!newUrl.startsWith('http://') && !newUrl.startsWith('https://')) {
-                //     setURI(`https://${newUrl}`); // 默认使用 https
-                //   } else {
-                //     setURI(newUrl);
-                //   }
-                // }
-                // setURI("https://ai.com");
-                // Keyboard.dismiss();
-                // setIsFocusEdit(false);
               }
             }}
             style={{
-              borderWidth: 1, // 设置边框宽度为1
-              borderColor: "#E7E7E7", // 设置边框颜色为 #E7E7E7
-              borderRadius: 50, // 圆形边角，h和w的大小决定了其形状
-              width: 32, // 对应 w-8，8 * 4px = 32px
-              height: 32, // 对应 h-8，8 * 4px = 32px
-              flexDirection: "row", // 使用 flex 排列元素
-              alignItems: "center", // 垂直居中对齐
+              borderWidth: 1,
+              borderColor: "#E7E7E7",
+              borderRadius: 50,
+              width: 32,
+              height: 32,
+              flexDirection: "row",
+              alignItems: "center",
               justifyContent: "center",
-              marginLeft: 5, // 水平居中对齐
+              marginLeft: 5,
             }}
           >
             {isFocusEdit === true ? (
@@ -776,10 +805,6 @@ export default function WebsPage(props) {
                 style={{ width: 16, height: 16 }}
               />
             )}
-            {/* <Image
-            source={require("../../image/icon_refresh.png")}
-            style={{ width: 16, height: 16 }}
-          /> */}
           </TouchableOpacity>
 
           <TouchableOpacity
@@ -788,25 +813,16 @@ export default function WebsPage(props) {
             }}
             style={{
               marginLeft: 5,
-              borderWidth: 1, // 设置边框宽度为1
-              borderColor: "#E7E7E7", // 设置边框颜色为 #E7E7E7
-              borderRadius: 50, // 圆形边角，h和w的大小决定了其形状
-              width: 32, // 对应 w-8，8 * 4px = 32px
-              height: 32, // 对应 h-8，8 * 4px = 32px
-              flexDirection: "row", // 使用 flex 排列元素
-              alignItems: "center", // 垂直居中对齐
-              justifyContent: "center", // 水平居中对齐
+              borderWidth: 1,
+              borderColor: "#E7E7E7",
+              borderRadius: 50,
+              width: 32,
+              height: 32,
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "center",
             }}
           >
-            {/* <CloseIcon
-              style={{
-                width: 10, // 对应 w-2.5，2.5 * 4px = 10px
-                height: 10, // 对应 h-2.5，2.5 * 4px = 10px
-                backgroundColor: "#000", // 设置背景色为黑色
-                borderRadius: 5, // 使其成为圆形，宽高相等时用半径的一半
-              }}
-            /> */}
-
             <Image
               source={require("../../image/metalet_close_big_icon.png")}
               style={{ width: 13, height: 13 }}
@@ -817,11 +833,11 @@ export default function WebsPage(props) {
         {Platform.OS === "web" ? (
           <View
             style={{
-              flex: 1, // 设置占据父容器的全部空间
-              justifyContent: "center", // 垂直居中
-              alignItems: "center", // 水平居中
-              width: "100%", // 设置宽度为100%
-              height: "100%", // 设置高度为100%
+              flex: 1,
+              justifyContent: "center",
+              alignItems: "center",
+              width: "100%",
+              height: "100%",
             }}
           >
             <Text style={{ marginBottom: 16 }}>
@@ -834,28 +850,34 @@ export default function WebsPage(props) {
             style={{ flex: 1 }}
             ref={webViewRef}
             source={{ uri }}
-            useWebKit={true}
             onError={onError}
-            allowFileAccess={true}
+            allowFileAccess={false}
+            allowFileAccessFromFileURLs={false}
+            allowUniversalAccessFromFileURLs={false}
             javaScriptEnabled={true}
             injectedJavaScript={injectedJavaScript}
             domStorageEnabled={true}
             scrollEnabled={true}
             nestedScrollEnabled={true}
             cacheEnabled={true}
-            onLoadStart={() => console.log("WebView start")}
-            onLoadEnd={() => console.log("WebView end")}
-            // cacheMode="LOAD_CACHE_ELSE_NETWORK"
-            javaScriptCanOpenWindowsAutomatically={true}
+            javaScriptCanOpenWindowsAutomatically={false}
+            onShouldStartLoadWithRequest={(request) => {
+              return isAllowedWebViewUrl(request.url);
+            }}
             onMessage={(e) => {
-              handlerMessage(JSON.parse(e.nativeEvent.data));
+              try {
+                const parsed = JSON.parse(e.nativeEvent.data);
+                handlerMessage(parsed, e.nativeEvent.url);
+              } catch {
+                // Ignore malformed non-JSON messages from page scripts
+              }
             }}
             userAgent={
               Platform.OS === "ios" ? "Metalet-iOS" : "Metalet-Android"
             }
-            androidHardwareAccelerationDisabled={false}
+            androidLayerType="hardware"
             onNavigationStateChange={handleNavigationStateChange}
-             originWhitelist={['*']}
+            originWhitelist={["https://*", "http://*"]}
           />
         )}
       </SafeAreaView>

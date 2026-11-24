@@ -20,7 +20,7 @@ import { getShowImageUrl } from "../utils/MetaFunUiils";
 import { metaStyles, themeColor } from "../constant/Constants";
 import { navigate } from "../base/NavigationService";
 import { useData } from "../hooks/MyProvider";
-import { API_NET, API_TARGET, NftManager } from "meta-contract";
+import { API_NET, API_TARGET, NftManager, mvc } from "meta-contract";
 import { MvcGenesisItemBean } from "@/bean/MvcGenesisBean";
 import { getWalletNetwork, goToWebScan, isObserverWalletMode } from "@/utils/WalletUtils";
 
@@ -46,38 +46,42 @@ export default function TransferMvcNftPage({ route }) {
 
   const [transactionID, settransactionID] = useState("");
   const sendNft = async () => {
-    setIsShowLoading(true);
-    const network = await getWalletNetwork();
-    
-    const privateKey: string = metaletWallet.currentMvcWallet.getPrivateKey();
-    const nftManager = new NftManager({
-      // network: API_NET.MAIN,
-      network:network === "mainnet" ? API_NET.MAIN : API_NET.TEST,
-      apiTarget: API_TARGET.APIMVC,
-      purse: privateKey,
-    });
-    const transferRes = await nftManager
-      .transfer({
-        // codehash: myObject.nftCodehash,
-        // genesis: myObject.nftGenesis,
-        // tokenIndex: myObject.nftTokenIndex,
+    try {
+      setIsShowLoading(true);
+      const network = await getWalletNetwork();
+      const mvcNet = network === "testnet" ? API_NET.TEST : API_NET.MAIN;
+      const cleanAddress = inputAddress.trim();
+      try {
+        new mvc.Address(cleanAddress, mvcNet);
+      } catch {
+        showNotice("Invalid recipient address");
+        return;
+      }
+
+      const privateKey: string = metaletWallet.currentMvcWallet.getPrivateKey();
+      const nftManager = new NftManager({
+        network: mvcNet,
+        apiTarget: API_TARGET.APIMVC,
+        purse: privateKey,
+      });
+      const transferRes = await nftManager.transfer({
         codehash: myObject.codeHash,
         genesis: myObject.genesis,
         tokenIndex: myObject.tokenIndex,
         senderWif: privateKey,
-        receiverAddress: inputAddress,
-      })
-      .catch((e) => {
-        console.log(e);
-        setIsShowLoading(false);
-        showNotice(e.message);
+        receiverAddress: cleanAddress,
       });
 
-    if (transferRes && transferRes.txid) {
+      if (transferRes && transferRes.txid) {
+        settransactionID(transferRes.txid);
+        setTransferSuccedDailogState(true);
+      } else {
+        showNotice("Broadcast failed");
+      }
+    } catch (e: any) {
+      showNotice(e?.message || "Transfer failed");
+    } finally {
       setIsShowLoading(false);
-      settransactionID(transferRes.txid);
-      setTransferSuccedDailogState(true);
-      // setrawTx(transferRes.rawtx);
     }
   };
 
@@ -401,13 +405,21 @@ export default function TransferMvcNftPage({ route }) {
 
         <RoundSimButton
           title="Confirm"
-          event={() => {
-            //    navigate('HomePage')
-            if (inputAddress) {
-              setConfirmDailogState(true);
-            } else {
+          event={async () => {
+            const clean = inputAddress.trim();
+            if (!clean) {
               showNotice("Please enter the recipient's address");
+              return;
             }
+            const network = await getWalletNetwork();
+            const mvcNet = network === "testnet" ? API_NET.TEST : API_NET.MAIN;
+            try {
+              new mvc.Address(clean, mvcNet);
+            } catch {
+              showNotice("Invalid recipient address");
+              return;
+            }
+            setConfirmDailogState(true);
           }}
           textColor="#fff"
         />

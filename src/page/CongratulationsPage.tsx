@@ -24,14 +24,7 @@ export default function CongratulationsPage({ route, props }) {
     updateNeedInitWallet(getRandomID());
   }, []);
 
-  async function test() {
-    // await const wallets=getWalletBeans();
-    const wallets = await getWalletBeans();
-    console.log("wallets: ", JSON.stringify(wallets));
 
-    const wallet = await getStorageCurrentWallet();
-    console.log("wallet: ", wallet);
-  }
 
   return (
     <SafeAreaView style={metaStyles.parentContainer}>

@@ -157,9 +157,7 @@ const formatOptionsToSignInputs = async (
       };
     });
   } else {
-    const networkType = await getNetwork();
-    const psbtNetwork =
-      networkType === "mainnet" ? networks.bitcoin : networks.testnet;
+    const psbtNetwork = getBtcNetwork();
 
     const psbt =
       typeof _psbt === "string"

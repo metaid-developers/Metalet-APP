@@ -23,6 +23,7 @@ import { TabView, SceneMap, TabBar } from "react-native-tab-view";
 import QRCode from "react-native-qrcode-svg";
 import PasswordPay from "react-native-password-pay";
 import { verifyPassword } from "../utils/WalletUtils";
+import { verifyWalletPasswordWithRateLimit } from "../utils/SecureWalletStorage";
 import { wallet_password_key, createStorage } from "../utils/AsyncStorageUtil";
 import { SafeAreaView } from "react-native-safe-area-context";
 // import { verifyPassword } from "../utils/WalletUtils";
@@ -417,7 +418,7 @@ export const GradientAvatar = ({
     // }
   }
 
-  const randomGradientColors = [defaultAvatarColor[0], defaultAvatarColor[1]];
+  const randomGradientColors = [defaultAvatarColor[0], defaultAvatarColor[1]] as const;
   // let randomGradientColors;
   // if (isRand) {
   //   randomGradientColors = [defaultAvatarColor2[0], defaultAvatarColor2[1]];
@@ -673,27 +674,40 @@ export const VerifyModal = ({
             }}
           >
             <PasswordPay
+              key={isShow ? "verify-open" : "verify-closed"}
               maxLength={6}
               onChange={async (value) => {
                 if (value.length == 6) {
-                  const passwordLocal = await storage.get(wallet_password_key);
-                  // await AsyncStorageUtil.getItem(wallet_password_key);
-                  // const isPassword = await verifyPassword(value);
-                  console.log("输入的密码：", passwordLocal);
-                  if (passwordLocal == undefined) {
+                  const res = await verifyWalletPasswordWithRateLimit(value);
+                  if (res.status === "unset") {
+                    eventCancel();
+                    ToastView({
+                      text: "Please set a wallet password first",
+                      type: "info",
+                    });
                     navigate("SetPasswordPage", { type: "change" });
+                    return;
                   }
-                  if (passwordLocal == value) {
+                  if (res.status === "locked") {
+                    eventCancel();
+                    ToastView({
+                      text: `Too many failed attempts. Try again in ${res.remainingSeconds}s`,
+                      type: "error",
+                      time: 3000,
+                    });
+                    return;
+                  }
+                  if (res.status === "ok") {
                     event(inputText);
                   } else {
-                    console.log("Password Error");
                     eventCancel();
-                    ToastView({ text: "Password Error", type: "error" });
-                    // Toast.show({
-                    //   type: 'error',
-                    //   text1: 'password error',
-                    //   visibilityTime: 2000,
-                    // });
+                    ToastView({
+                      text:
+                        typeof res.attemptsLeft === "number" && res.attemptsLeft > 0
+                          ? `Password Error (${res.attemptsLeft} attempts left)`
+                          : "Password Error",
+                      type: "error",
+                    });
                   }
                 }
               }}

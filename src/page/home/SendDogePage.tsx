@@ -6,9 +6,8 @@ import {
   TouchableWithoutFeedback,
   Modal,
   Keyboard,
-  Platform,
 } from 'react-native';
-import React, { use, useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import {
   LoadingModal,
@@ -19,23 +18,41 @@ import {
   TitleBar,
   ToastView,
   VerifyModal,
-  styles,
 } from '../../constant/Widget';
-import { grayNormalColor, inputNormalBgColor, themeColor } from '../../constant/Constants';
+import {
+  grayNormalColor,
+  metaStyles,
+  themeColor,
+} from '../../constant/Constants';
 import { navigate } from '../../base/NavigationService';
 import { useData } from '../../hooks/MyProvider';
-import { Wallet, API_TARGET, API_NET } from 'meta-contract';
-import { AddressType, ScriptType, Transaction } from '@metalet/utxo-wallet-service';
-import { broadcastSpace, fetchMvcFeed } from '../../api/metaletservice';
-import { getRandomID, getWalletNetwork, parseToSat } from '../../utils/WalletUtils';
-import { getCurrentBtcWallet } from '@/wallet/wallet';
-import { BtcHotWallet, SignType } from '@metalet/utxo-wallet-sdk';
-import { getBtcUtxos } from '@/queries/utxos';
+import { getRandomID, parseToSat } from '../../utils/WalletUtils';
 import { wallet_mode_cold } from '@/utils/AsyncStorageUtil';
 import { useTranslation } from 'react-i18next';
-import { getDefaultMVCTRate } from '@/queries/transaction';
-import { FeedBean, FeedBtcObject } from '@/types/btcfeed';
 import { isNotEmpty } from '@/utils/StringUtils';
+import {
+  DOGE_DUST_SATS,
+  DogeUTXO,
+  isValidDogeAddress,
+} from '@/wallet/DogeCoinWallet';
+
+function normalizeScannedDogeAddress(raw: string): { address: string; amount?: string } {
+  const trimmed = (raw || '').trim();
+  if (/^dogecoin:/i.test(trimmed)) {
+    const withoutScheme = trimmed.replace(/^dogecoin:/i, '');
+    const [addrPart, queryPart] = withoutScheme.split('?');
+    let amount: string | undefined;
+    if (queryPart) {
+      const params = new URLSearchParams(queryPart);
+      const amt = params.get('amount');
+      if (amt && /^\d*\.?\d{0,8}$/.test(amt)) {
+        amount = amt;
+      }
+    }
+    return { address: (addrPart || '').trim(), amount };
+  }
+  return { address: trimmed };
+}
 
 export default function SendDogePage() {
   const [nextBtnColor, setNextBtnColor] = useState('rgba(23, 26, 255, 0.5)');
@@ -43,89 +60,171 @@ export default function SendDogePage() {
   const [inputAmount, setInputAmount] = useState('');
   const [isInputAddressFcous, setIsInputAddressFcous] = useState(false);
   const [isInputAmountFcous, setIsInputAmountFcous] = useState(false);
+  const [isMaxMode, setIsMaxMode] = useState(false);
 
-  // 扫描
   const [isScan, setIsScan] = useState(false);
-
-  //提示
   const [isShowNotice, setIsShowNotice] = useState(false);
   const [isShowLoading, setIsShowLoading] = useState(false);
   const [noticeContent, setNoticeContent] = useState('Successful');
   const [confirmDailogState, setConfirmDailogState] = useState(false);
-
-  // verfiy
   const [isShowVerify, setIsShowVerify] = useState(false);
 
-  const { metaletWallet, updateMetaletWallet } = useData();
+  const { metaletWallet } = useData();
+  const { updateNeedRefreshHome } = useData();
+  const { walletMode } = useData();
+  const { t } = useTranslation();
 
-  // commfirn
+  const [fromAddress, setFromAddress] = useState('');
+  const [cachedUtxos, setCachedUtxos] = useState<DogeUTXO[] | null>(null);
+  const [maxSendableDoge, setMaxSendableDoge] = useState<string>('0');
+
   const [fee, setfee] = useState('');
   const [total, settotal] = useState('');
   const [rawTx, setrawTx] = useState('');
-  const { needRefreshHome, updateNeedRefreshHome } = useData();
-  const { walletMode, updateWalletMode } = useData();
-  const { t } = useTranslation();
-
-  //feed
-  const [isShowFeed, setIsShowFeed] = useState(false);
-  const feedModeSlow = 'Slow';
-  const feedModeAvg = 'Avg';
-  const feedModeFast = 'Fast';
-  const feedModeCustom = 'Custom';
-  const [feedModeType, setFeedModeType] = useState(feedModeAvg);
-  const textInputRef = useRef(null);
-
-  const [userSlowFeed, setSlowFeed] = useState<FeedBean>({
-    title: '',
-    feeRate: 10,
-    desc: '',
-  });
-  const [userAvgFeed, setAvgFeed] = useState<FeedBean>({
-    title: '',
-    feeRate: 10,
-    desc: '',
-  });
-  const [userFastFeed, setFastFeed] = useState<FeedBean>({
-    title: '',
-    feeRate: 10,
-    desc: '',
-  });
-
-  const [feed, setFeed] = useState('5');
-  const [feedReady, setFeedReady] = useState('5');
 
   useEffect(() => {
-    getFeed();
-  }, []);
-  async function getFeed() {
-    const feedObj: FeedBtcObject = await fetchMvcFeed();
+    let mounted = true;
+    (async () => {
+      try {
+        const dogeWallet = metaletWallet?.currentDogeWallet;
+        if (!dogeWallet || walletMode === wallet_mode_cold) return;
+        const addr = await dogeWallet.getAddress();
+        if (mounted) {
+          setFromAddress(addr);
+        }
+        const utxos = await dogeWallet.getUTXOs();
+        if (!mounted) return;
+        setCachedUtxos(utxos);
+        const maxInfo = await dogeWallet.calculateMaxSendable(utxos);
+        if (mounted) {
+          setMaxSendableDoge(maxInfo.maxDoge);
+        }
+      } catch {
+        // Ignore preload error; build step will re-fetch and display error if needed
+      }
+    })();
+    return () => {
+      mounted = false;
+    };
+  }, [metaletWallet?.currentDogeWallet, walletMode]);
 
-    if (feedObj) {
-      let feedList = feedObj.data.list;
-      setSlowFeed(feedList[2]);
-      setAvgFeed(feedList[1]);
-      setFastFeed(feedList[0]);
-      setFeed(feedList[1].feeRate.toString());
-      setFeedReady(feedList[1].feeRate.toString());
+  const updateButtonState = (addr: string, amt: string) => {
+    if (addr.trim().length > 0 && amt.trim().length > 0) {
+      setNextBtnColor('rgba(23, 26, 255, 1)');
+    } else {
+      setNextBtnColor('rgba(23, 26, 255, 0.5)');
     }
-  }
+  };
 
-  const sendSpace = async () => {
-    if (inputAddress == '' || inputAmount == '') {
+  const handlePressMax = async () => {
+    const dogeWallet = metaletWallet?.currentDogeWallet;
+    if (!dogeWallet) return;
+    try {
+      setIsShowLoading(true);
+      const utxos = cachedUtxos ?? (await dogeWallet.getUTXOs());
+      setCachedUtxos(utxos);
+      const maxInfo = await dogeWallet.calculateMaxSendable(utxos);
+      setMaxSendableDoge(maxInfo.maxDoge);
+      if (maxInfo.maxSats < DOGE_DUST_SATS) {
+        ToastView({ text: t('c_insufficient_funds'), type: 'error' });
+        return;
+      }
+      setIsMaxMode(true);
+      setInputAmount(maxInfo.maxDoge);
+      updateButtonState(inputAddress, maxInfo.maxDoge);
+    } catch (err: any) {
+      ToastView({ text: err?.message || t('c_insufficient_funds'), type: 'error' });
+    } finally {
+      setIsShowLoading(false);
+    }
+  };
+
+  const previewDogeSend = async () => {
+    const cleanAddress = inputAddress.trim();
+    const cleanAmount = inputAmount.trim();
+    if (!cleanAddress || !cleanAmount) {
       return;
     }
-    // let amount = Math.floor(parseFloat(inputAmount) * 100000000);
 
-    // if (amount < 1000) {
-    //   return;
-    // }
+    const dogeWallet = metaletWallet?.currentDogeWallet;
+    if (!dogeWallet) {
+      ToastView({ text: 'DOGE wallet unavailable', type: 'error' });
+      return;
+    }
 
-    const dogeWallet = metaletWallet.currentDogeWallet;
-    const hexTx = await dogeWallet.buildAndSignTx(inputAddress, Number(inputAmount));
-    console.log('hexTx: ' + JSON.stringify(hexTx));
-    if (isNotEmpty(hexTx)) {
-      setrawTx(hexTx);
-      setConfirmDailogState(true);
+    try {
+      setIsShowLoading(true);
+      const net = await dogeWallet.getNetwork();
+      if (!isValidDogeAddress(cleanAddress, net)) {
+        ToastView({ text: t('c_invalid_address'), type: 'error' });
+        return;
+      }
+
+      const amountSats = parseToSat(cleanAmount);
+      if (amountSats < DOGE_DUST_SATS) {
+        ToastView({ text: 'Minimum send amount is 0.01 DOGE', type: 'error' });
+        return;
+      }
+
+      const utxos = await dogeWallet.getUTXOs();
+      setCachedUtxos(utxos);
+      const maxInfo = await dogeWallet.calculateMaxSendable(utxos);
+      setMaxSendableDoge(maxInfo.maxDoge);
+
+      const useSweep = isMaxMode || amountSats === maxInfo.maxSats;
+      if (!useSweep && amountSats > maxInfo.maxSats) {
+        ToastView({
+          text:
+            maxInfo.maxSats >= DOGE_DUST_SATS
+              ? `${t('c_insufficient_funds')} (${t('c_max_sendable')}: ${maxInfo.maxDoge} DOGE)`
+              : t('c_insufficient_funds'),
+          type: 'error',
+        });
+        return;
+      }
+
+      const built = await dogeWallet.buildAndSignTxDetailed(cleanAddress, amountSats, {
+        isMax: useSweep,
+        utxos,
+      });
+
+      if (isNotEmpty(built.rawTx)) {
+        if (useSweep) {
+          setInputAmount(maxInfo.maxDoge);
+        }
+        setfee(built.feeDoge);
+        settotal(built.totalDoge);
+        setrawTx(built.rawTx);
+        setConfirmDailogState(true);
+      }
+    } catch (err: any) {
+      ToastView({ text: err?.message || t('c_insufficient_funds'), type: 'error' });
+    } finally {
+      setIsShowLoading(false);
+    }
+  };
+
+  const broadcastDogeSend = async () => {
+    const dogeWallet = metaletWallet?.currentDogeWallet;
+    if (!dogeWallet || !rawTx) return;
+    try {
+      setIsShowLoading(true);
+      const txid = await dogeWallet.broadcastTx(rawTx);
+      if (txid) {
+        updateNeedRefreshHome(getRandomID());
+        navigate('SendDogeSuccessPage', {
+          result: {
+            txid,
+            chain: 'doge',
+            amount: inputAmount.trim(),
+            address: inputAddress.trim(),
+          },
+        });
+      }
+    } catch (err: any) {
+      ToastView({ text: err?.message || t('c_broadcast_failed'), type: 'error' });
+    } finally {
+      setIsShowLoading(false);
     }
   };
 
@@ -160,14 +259,10 @@ export default function SendDogePage() {
                 borderRadius: 10,
                 paddingHorizontal: 30,
                 paddingTop: 30,
+                paddingBottom: 25,
                 marginHorizontal: 20,
               }}
             >
-              {/* <Text style={{ textAlign: "center", fontSize: 16 }}>
-              Confirm Transaction
-            </Text> */}
-
-              {/* 头部 */}
               <View
                 style={{
                   justifyContent: 'center',
@@ -204,9 +299,7 @@ export default function SendDogePage() {
                   {t('c_from')}
                 </Text>
                 <Text style={{ marginTop: 5, color: '#333', fontSize: 14 }}>
-                  {walletMode === wallet_mode_cold
-                    ? ''
-                    : metaletWallet.currentDogeWallet.getAddress()}
+                  {walletMode === wallet_mode_cold ? '' : fromAddress}
                 </Text>
               </View>
 
@@ -220,7 +313,9 @@ export default function SendDogePage() {
                 >
                   {t('c_to')}
                 </Text>
-                <Text style={{ marginTop: 5, color: '#333', fontSize: 14 }}>{inputAddress}</Text>
+                <Text style={{ marginTop: 5, color: '#333', fontSize: 14 }}>
+                  {inputAddress.trim()}
+                </Text>
               </View>
 
               <View
@@ -236,33 +331,27 @@ export default function SendDogePage() {
                 </Text>
               </View>
 
-              {/* <View
+              <View
                 style={{
-                  flexDirection: "row",
+                  flexDirection: 'row',
                   marginTop: 10,
-                  justifyContent: "space-between",
+                  justifyContent: 'space-between',
                 }}
               >
-                <Text style={{ color: grayNormalColor, fontSize: 14 }}>
-                  {t("c_fees")}
-                </Text>
-                <Text style={{ color: "#333", fontSize: 14 }}>{fee} SPACE</Text>
-              </View> */}
+                <Text style={{ color: grayNormalColor, fontSize: 14 }}>{t('c_fees')}</Text>
+                <Text style={{ color: '#333', fontSize: 14 }}>{fee} DOGE</Text>
+              </View>
 
-              {/* <View
+              <View
                 style={{
-                  flexDirection: "row",
+                  flexDirection: 'row',
                   marginTop: 10,
-                  justifyContent: "space-between",
+                  justifyContent: 'space-between',
                 }}
               >
-                <Text style={{ color: grayNormalColor, fontSize: 14 }}>
-                  {t("c_total")}
-                </Text>
-                <Text style={{ color: "#333", fontSize: 14 }}>
-                  {total} SPACE
-                </Text>
-              </View> */}
+                <Text style={{ color: grayNormalColor, fontSize: 14 }}>{t('c_total')}</Text>
+                <Text style={{ color: '#333', fontSize: 14 }}>{total} DOGE</Text>
+              </View>
 
               <View
                 style={{
@@ -281,8 +370,7 @@ export default function SendDogePage() {
                     borderColor: themeColor,
                   }}
                   color="#fff"
-                  //   textColor="#171AFF"
-                  textColor="#33333"
+                  textColor="#171AFF"
                   event={() => {
                     setConfirmDailogState(false);
                   }}
@@ -291,11 +379,10 @@ export default function SendDogePage() {
                 <RoundSimButtonFlee
                   title={t('c_confirm')}
                   style={{ borderRadius: 10, height: 40, width: '45%' }}
-                  textColor="#33333"
+                  textColor="#fff"
                   event={() => {
                     setConfirmDailogState(false);
                     setIsShowVerify(true);
-                    // OpenModal();
                   }}
                 />
               </View>
@@ -303,297 +390,6 @@ export default function SendDogePage() {
           </View>
         </Modal>
 
-        {/* feed */}
-        <Modal transparent={true} visible={isShowFeed}>
-          <View
-            style={{
-              flex: 1,
-              justifyContent: Platform.OS === 'ios' ? 'center' : 'flex-end',
-              backgroundColor: 'rgba(0, 0, 0, 0.5)',
-            }}
-          >
-            <View
-              style={{
-                backgroundColor: '#fff',
-                padding: 20,
-                borderTopRightRadius: 10,
-                borderTopLeftRadius: 10,
-                paddingBottom: 40,
-                borderBottomLeftRadius: Platform.OS === 'ios' ? 10 : 0,
-                borderBottomRightRadius: Platform.OS === 'ios' ? 10 : 0,
-                marginHorizontal: Platform.OS === 'ios' ? 10 : 0,
-              }}
-            >
-              <View style={{ flexDirection: 'row' }}>
-                <Text style={{ fontSize: 16, fontWeight: 'bold' }}>Select Fee Rate</Text>
-
-                <View style={{ flex: 1 }} />
-
-                <TouchableWithoutFeedback
-                  onPress={() => {
-                    setIsShowFeed(false);
-                  }}
-                >
-                  <Image
-                    source={require('../../../image/metalet_close_big_icon.png')}
-                    style={{ width: 15, height: 15 }}
-                  />
-                </TouchableWithoutFeedback>
-              </View>
-
-              <View
-                style={{
-                  flexDirection: 'row',
-                  justifyContent: 'space-between',
-                  marginTop: 20,
-                }}
-              >
-                <TouchableWithoutFeedback
-                  onPress={() => {
-                    setFeedModeType(feedModeSlow);
-                    if (textInputRef.current) {
-                      textInputRef.current.blur();
-                    }
-                    setFeedReady(userSlowFeed.feeRate.toString());
-                  }}
-                >
-                  <View
-                    style={{
-                      flex: 1,
-                      borderColor: feedModeType == feedModeSlow ? themeColor : inputNormalBgColor,
-                      borderWidth: 0.8,
-                      borderRadius: 5,
-                      height: 100,
-                    }}
-                  >
-                    {feedModeType == feedModeSlow && (
-                      <Image
-                        source={require('../../../image/fee_icon_tag.png')}
-                        style={{
-                          width: 13,
-                          height: 13,
-                          position: 'absolute',
-                          right: 0,
-                        }}
-                      />
-                    )}
-
-                    <View
-                      style={{
-                        flex: 1,
-                        justifyContent: 'center',
-                        alignItems: 'center',
-                      }}
-                    >
-                      <Text style={{ color: '#333' }}>{userSlowFeed.title}</Text>
-                      <Text style={{ marginTop: 3, color: '#000' }}>
-                        {userSlowFeed.feeRate} sat/vB
-                      </Text>
-                      <Text style={{ color: '#666', fontSize: 10, marginTop: 3 }}>
-                        {userSlowFeed.desc}
-                      </Text>
-                    </View>
-                  </View>
-                </TouchableWithoutFeedback>
-
-                <TouchableWithoutFeedback
-                  onPress={() => {
-                    setFeedModeType(feedModeAvg);
-                    if (textInputRef.current) {
-                      textInputRef.current.blur();
-                    }
-                    setFeedReady(userAvgFeed.feeRate.toString());
-                  }}
-                >
-                  <View
-                    style={{
-                      flex: 1,
-                      borderColor: feedModeType == feedModeAvg ? themeColor : inputNormalBgColor,
-                      borderWidth: 0.8,
-                      borderRadius: 5,
-                      height: 100,
-                      marginLeft: 10,
-                    }}
-                  >
-                    {feedModeType == feedModeAvg && (
-                      <Image
-                        source={require('../../../image/fee_icon_tag.png')}
-                        style={{
-                          width: 13,
-                          height: 13,
-                          position: 'absolute',
-                          right: 0,
-                        }}
-                      />
-                    )}
-
-                    <View
-                      style={{
-                        flex: 1,
-                        justifyContent: 'center',
-                        alignItems: 'center',
-                      }}
-                    >
-                      <Text style={{ color: '#333' }}>{userAvgFeed.title}</Text>
-                      <Text style={{ marginTop: 3, color: '#000' }}>
-                        {userAvgFeed.feeRate} sat/vB
-                      </Text>
-                      <Text style={{ color: '#666', fontSize: 10, marginTop: 3 }}>
-                        {userAvgFeed.desc}
-                      </Text>
-                    </View>
-                  </View>
-                </TouchableWithoutFeedback>
-
-                <TouchableWithoutFeedback
-                  onPress={() => {
-                    setFeedModeType(feedModeFast);
-                    if (textInputRef.current) {
-                      textInputRef.current.blur();
-                    }
-                    setFeedReady(userFastFeed.feeRate.toString());
-                  }}
-                >
-                  <View
-                    style={{
-                      flex: 1,
-                      borderColor: feedModeType == feedModeFast ? themeColor : inputNormalBgColor,
-                      borderWidth: 0.8,
-                      borderRadius: 5,
-                      height: 100,
-                      marginLeft: 10,
-                    }}
-                  >
-                    {feedModeType == feedModeFast && (
-                      <Image
-                        source={require('../../../image/fee_icon_tag.png')}
-                        style={{
-                          width: 13,
-                          height: 13,
-                          position: 'absolute',
-                          right: 0,
-                        }}
-                      />
-                    )}
-
-                    <View
-                      style={{
-                        flex: 1,
-                        justifyContent: 'center',
-                        alignItems: 'center',
-                      }}
-                    >
-                      <Text style={{ color: '#333' }}>{userFastFeed.title}</Text>
-                      <Text style={{ marginTop: 3, color: '#000' }}>
-                        {userFastFeed.feeRate} sat/vB
-                      </Text>
-                      <Text style={{ color: '#666', fontSize: 10, marginTop: 3 }}>
-                        {userFastFeed.desc}
-                      </Text>
-                    </View>
-                  </View>
-                </TouchableWithoutFeedback>
-              </View>
-
-              <TouchableWithoutFeedback
-                onPress={() => {
-                  setFeedModeType(feedModeCustom);
-                }}
-              >
-                <View
-                  style={{
-                    borderColor: feedModeType == feedModeCustom ? themeColor : inputNormalBgColor,
-                    borderWidth: 1,
-                    borderRadius: 5,
-                    marginTop: 20,
-                    height: 'auto',
-                  }}
-                >
-                  {feedModeType == feedModeCustom && (
-                    <Image
-                      source={require('../../../image/fee_icon_tag.png')}
-                      style={{
-                        width: 13,
-                        height: 13,
-                        position: 'absolute',
-                        right: 0,
-                      }}
-                    />
-                  )}
-                  <View
-                    style={{
-                      justifyContent: 'center',
-                      padding: 10,
-                    }}
-                  >
-                    <Text>Custom Fee Rate</Text>
-
-                    <TextInput
-                      placeholder="sat/vB"
-                      ref={textInputRef}
-                      keyboardType={Platform.OS === 'ios' ? undefined : 'numeric'}
-                      onChangeText={(text) => {
-                        if (feedModeType == feedModeCustom) {
-                          const numericInput = text.replace(/[^0-9]/g, '');
-                          setFeedReady(numericInput);
-                          // if (Platform.OS === "ios") {
-                          //   Keyboard.dismiss();
-                          // }
-                        }
-                      }}
-                      value={feedReady}
-                      style={{
-                        width: '100%',
-                        backgroundColor: 'transparent',
-                      }}
-                      onFocus={() => {
-                        setFeedModeType(feedModeCustom);
-                      }}
-                    />
-                  </View>
-                </View>
-              </TouchableWithoutFeedback>
-
-              <TouchableWithoutFeedback
-                onPress={async () => {
-                  setFeed(feedReady);
-                  setIsShowFeed(false);
-                }}
-              >
-                <View
-                  style={{
-                    marginTop: 20,
-                    marginBottom: 20,
-                    height: 20,
-                    width: '100%',
-                    alignItems: 'center',
-                  }}
-                >
-                  <View
-                    style={[
-                      {
-                        flexDirection: 'row',
-                        height: 48,
-                        width: '70%',
-                        backgroundColor: themeColor,
-                        borderRadius: 30,
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        marginBottom: 20,
-                      },
-                    ]}
-                  >
-                    <Text style={[{ textAlign: 'center' }, { color: '#fff' }, { fontSize: 16 }]}>
-                      Confirm
-                    </Text>
-                  </View>
-                </View>
-              </TouchableWithoutFeedback>
-            </View>
-          </View>
-        </Modal>
-
-        {/* pay verify modal */}
         <VerifyModal
           isShow={isShowVerify}
           eventCancel={() => {
@@ -601,31 +397,22 @@ export default function SendDogePage() {
           }}
           event={async () => {
             setIsShowVerify(false);
-
-            const txid = await metaletWallet.currentDogeWallet.broadcastTx(rawTx);
-            console.log(txid);
-            // console.log(message);
-
-            if (txid != null) {
-              updateNeedRefreshHome(getRandomID());
-
-              navigate('SendDogeSuccessPage', {
-                result: {
-                  txid: txid,
-                  chain: 'doge',
-                  amount: inputAmount,
-                  address: inputAddress,
-                },
-              });
-            }
+            await broadcastDogeSend();
           }}
         />
 
         {isScan ? (
           <QRScanner
             handleScan={(data) => {
-              setInputAddress('');
-              setInputAddress(data);
+              const parsed = normalizeScannedDogeAddress(data);
+              setInputAddress(parsed.address);
+              if (parsed.amount) {
+                setIsMaxMode(false);
+                setInputAmount(parsed.amount);
+                updateButtonState(parsed.address, parsed.amount);
+              } else {
+                updateButtonState(parsed.address, inputAmount);
+              }
               setIsScan(false);
             }}
           />
@@ -636,9 +423,6 @@ export default function SendDogePage() {
             <View
               style={{
                 justifyContent: 'center',
-                // backgroundColor: "#fff",
-                // margin: 20,
-                // borderRadius: 10,
                 alignItems: 'center',
                 padding: 25,
               }}
@@ -676,32 +460,24 @@ export default function SendDogePage() {
                   placeholder={t('c_receive_address')}
                   value={inputAddress}
                   onChangeText={(text) => {
-                    setInputAddress(text);
-                    if (text.length > 0 && inputAmount.length > 0) {
-                      setNextBtnColor('rgba(23, 26, 255, 1)');
-                    } else {
-                      setNextBtnColor('rgba(23, 26, 255, 0.5)');
-                    }
+                    const clean = text.trim();
+                    setInputAddress(clean);
+                    updateButtonState(clean, inputAmount);
                   }}
-                  onFocus={() => {
-                    // setIsInputAddressFcous(true);
-                    // setIsInputAmountFcous(false);
-                  }}
+                  onFocus={() => setIsInputAddressFcous(true)}
+                  onBlur={() => setIsInputAddressFcous(false)}
                   style={{
                     width: '100%',
                     backgroundColor: 'transparent',
                     marginLeft: 10,
                     flex: 1,
-                    // textAlignVertical: "left",
                     padding: 10,
                   }}
                 />
 
-                {/* <View style={{ position: "absolute", right: 0 ,bottom: 10,}}> */}
                 <TouchableWithoutFeedback
                   onPress={() => {
-                    if (isScan == false) {
-                      console.log('scan');
+                    if (!isScan) {
                       setIsScan(true);
                     }
                   }}
@@ -711,24 +487,24 @@ export default function SendDogePage() {
                     style={{ width: 20, height: 20, marginRight: 10 }}
                   />
                 </TouchableWithoutFeedback>
-                {/* </View> */}
               </View>
 
-              {/* 
-       <View style={{flexDirection: "row", marginTop: 20,}}>
-       <Text style={{ marginTop: 20, color: "#666", fontSize: 14 ,width:'100%',textAlign:'right'}}> Balance: 0.003234 SPACE</Text>
-       </View> */}
-
-              <Text
+              <View
                 style={{
+                  flexDirection: 'row',
                   marginTop: 40,
-                  color: '#333',
-                  fontSize: 16,
                   width: '100%',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
                 }}
               >
-                {t('c_amount')}
-              </Text>
+                <Text style={{ color: '#333', fontSize: 16 }}>{t('c_amount')}</Text>
+                <TouchableWithoutFeedback onPress={handlePressMax}>
+                  <Text style={[metaStyles.smallDefaultText, { fontWeight: '600' }]}>
+                    {t('c_max')}
+                  </Text>
+                </TouchableWithoutFeedback>
+              </View>
 
               <View
                 style={{
@@ -742,23 +518,19 @@ export default function SendDogePage() {
                 }}
               >
                 <TextInput
-                  placeholder={metaletWallet.currentDogeBalance + ' SPACE'}
+                  placeholder={(metaletWallet.currentDogeBalance || '0') + ' DOGE'}
                   value={inputAmount}
+                  keyboardType="decimal-pad"
                   onChangeText={(text) => {
                     const decimalPattern = /^\d*\.?\d{0,8}$/;
                     if (decimalPattern.test(text)) {
+                      setIsMaxMode(false);
                       setInputAmount(text);
-                    }
-                    if (text.length > 0 && inputAddress.length > 0) {
-                      setNextBtnColor('rgba(23, 26, 255, 1)');
-                    } else {
-                      setNextBtnColor('rgba(23, 26, 255, 0.5)');
+                      updateButtonState(inputAddress, text);
                     }
                   }}
-                  onFocus={() => {
-                    // setIsInputAddressFcous(false);
-                    // setIsInputAmountFcous(true);
-                  }}
+                  onFocus={() => setIsInputAmountFcous(true)}
+                  onBlur={() => setIsInputAmountFcous(false)}
                   style={{
                     flex: 1,
                     backgroundColor: 'transparent',
@@ -769,40 +541,27 @@ export default function SendDogePage() {
 
                 <Text style={{ marginRight: 10, fontSize: 14, color: '#333' }}>DOGE</Text>
               </View>
-              {/* 
-              <TouchableWithoutFeedback
-                onPress={() => {
-                  setIsShowFeed(true);
+
+              <View
+                style={{
+                  flexDirection: 'row',
+                  justifyContent: 'space-between',
+                  width: '100%',
+                  marginTop: 8,
                 }}
               >
-                <View
-                  style={{
-                    flexDirection: "row",
-                    marginTop: 30,
-                    alignItems: "center",
-                  }}
-                >
-                  <Text style={{ color: grayNormalColor, fontSize: 14 }}>
-                    {t("c_fee_rate")}
-                  </Text>
-                  <View style={{ flex: 1 }} />
-                  <Text style={{ color: "#999", fontSize: 14 }}>
-                    {feed} sat/vB
-                  </Text>
-                  <Image
-                    source={require("../../../image/list_icon_ins.png")}
-                    style={{ width: 18, height: 18 }}
-                  />
-                </View>
-              </TouchableWithoutFeedback> */}
+                <Text style={{ color: grayNormalColor, fontSize: 12 }}>
+                  {t('c_available')}: {metaletWallet.currentDogeBalance || '0'} DOGE
+                </Text>
+                <Text style={{ color: grayNormalColor, fontSize: 12 }}>
+                  {t('c_max_sendable')}: {maxSendableDoge} DOGE
+                </Text>
+              </View>
 
               <RoundSimButton
                 title={t('c_next')}
-                event={() => {
-                  sendSpace();
-                  // sendHotBtcTest("","tb1qqac24ca3e5vdh8fxz0kqsdjjm4zexxq8usveps",10000, 10);
-                }}
-                roundStytle={{ marginTop: 50 }}
+                event={previewDogeSend}
+                roundStytle={{ marginTop: 40 }}
                 textColor="#fff"
                 color={nextBtnColor}
               />

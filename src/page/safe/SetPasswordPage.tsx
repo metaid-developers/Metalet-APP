@@ -75,13 +75,14 @@ export default function SetPasswordPage({ route }) {
   }, []);
 
   const OpenModal = async () => {
-    if (inputPassword == "" || inputPasswordAgain == "") {
+    const cleanPwd = value.replace(/[^0-9]/g, "");
+    const cleanPwdAgain = valueAgain.replace(/[^0-9]/g, "");
+    if (cleanPwd === "" || cleanPwdAgain === "") {
       return;
     }
-    if (inputPassword == inputPasswordAgain) {
-      if (inputPassword.length == 6) {
-        storage.set(wallet_password_key, inputPassword);
-        // AsyncStorageUtil.setItem(wallet_password_key, inputPassword);
+    if (cleanPwd === cleanPwdAgain) {
+      if (/^\d{6}$/.test(cleanPwd)) {
+        await storage.set(wallet_password_key, cleanPwd);
         if (type == "create") {
           setIsShowLoading(true);
           const { btcWallet, mvcWallet, walletBean } =
@@ -114,8 +115,6 @@ export default function SetPasswordPage({ route }) {
             type: t("w_create_success"),
           });
         } else if (type == "import") {
-          // navigate("ImportWalletPage", { destory: true });
-          // navigate("ImportWalletNetPage", { destory: true });
           navigate("ImportWalletNetPage", { type: wallet_mode_hot });
         } else {
           Toast.show({ text1: "Successful" });
@@ -128,11 +127,6 @@ export default function SetPasswordPage({ route }) {
     } else {
       setNoticeContent("The passwords entered twice do not match");
       ShowNotice();
-    }
-
-    if (inputPassword && inputPassword == "199333") {
-      setShowPayCode(0);
-      navigate("SplashPage");
     }
   };
 
@@ -188,11 +182,9 @@ export default function SetPasswordPage({ route }) {
           >
             <TextInput
               onChangeText={(text) => {
-                setInputPassword(text);
-                const numericValue = text.replace(/[^0-9]/g, "");
-                if (numericValue.length <= 6) {
-                  setValue(numericValue);
-                }
+                const numericValue = text.replace(/[^0-9]/g, "").slice(0, 6);
+                setInputPassword(numericValue);
+                setValue(numericValue);
               }}
               secureTextEntry={IsPasswordLock}
               keyboardType="numeric"
@@ -272,11 +264,9 @@ export default function SetPasswordPage({ route }) {
           >
             <TextInput
               onChangeText={(text) => {
-                setInputPasswordAgain(text);
-                const numericValue = text.replace(/[^0-9]/g, "");
-                if (numericValue.length <= 6) {
-                  setValueAgain(numericValue);
-                }
+                const numericValue = text.replace(/[^0-9]/g, "").slice(0, 6);
+                setInputPasswordAgain(numericValue);
+                setValueAgain(numericValue);
               }}
               secureTextEntry={IsSecondLock}
               value={valueAgain}

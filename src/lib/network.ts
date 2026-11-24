@@ -1,22 +1,22 @@
-// FIXME: Remove bitcoinjs-lib
 import { networks } from "bitcoinjs-lib";
 import useNetworkStore from "@/stores/useNetworkStore";
 import { Chain, Net } from "@metalet/utxo-wallet-service";
 
 export function getNetwork(chain?: Chain) {
   const network = useNetworkStore.getState().network;
-  if (!useNetworkStore.getState().network) {
+  if (!network) {
     throw new Error("Network is not initialized.");
   }
-  if (chain === Chain.BTC && network === "mainnet") {
+  if (chain === Chain.BTC && (network as string) === "mainnet") {
     return "livenet";
   }
   return network;
 }
 
 export function getBtcNetwork() {
-  const network = getNetwork();
+  const network = getNetwork() as string;
   switch (network) {
+    case "livenet":
     case "mainnet":
       return networks.bitcoin;
     case "testnet":
@@ -24,7 +24,7 @@ export function getBtcNetwork() {
     case "regtest":
       return networks.regtest;
     default:
-      throw new Error("Unknown network");
+      return networks.bitcoin;
   }
 }
 

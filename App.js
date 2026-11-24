@@ -29,10 +29,3 @@ export default function App() {
   );
 }
 
-
-// "keystore":{
-//   "keystorePath":"/Users/simkeep/RN/Metalet/metalet.jks",
-//   "keystorePassword": "123456",
-//   "keyAlias": "key0",
-//   "keyPassword": "123456"
-// }

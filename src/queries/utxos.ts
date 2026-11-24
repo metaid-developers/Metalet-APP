@@ -3,7 +3,7 @@ import { fetchBtcTxHex } from "./transaction";
 import { Chain } from "@metalet/utxo-wallet-service";
 import { getWalletNetwork } from "@/utils/WalletUtils";
 import {  mempoolApi, metaletApiV3, metaletApiV4 } from "./request";
-import { getSafeUtxos } from "@/lib/utxo";
+import { getSafeUnspentOutputsSet, getSafeUtxos } from "@/lib/utxo";
 
 export interface UTXO {
   txId: string;
@@ -110,20 +110,11 @@ export interface MetaIDPin {
 //   return allUtxos
 // }
 
-const fetchMVCUtxos = async (address: string, useUnconfirmed = true): Promise<MvcUtxo[]> => {
-  // const net = getNet()
+export const fetchMVCUtxos = async (address: string, useUnconfirmed = true): Promise<MvcUtxo[]> => {
   const net = getNetwork()
   let allUtxos: MvcUtxo[] = []
   let flag: string | undefined
   let hasMore = true
-  const { list = [] } = await metaletApiV4<{ list: MvcUtxo[] }>('/mvc/address/utxo-list').get({
-    address,
-    net,
-    flag,
-  })
-
-  // console.log("utxo 结果："+JSON.stringify(list));
-  
 
   while (hasMore) {
     try {
@@ -133,23 +124,26 @@ const fetchMVCUtxos = async (address: string, useUnconfirmed = true): Promise<Mv
         flag,
       })
 
-
       if (list.length === 0) {
         hasMore = false
         break
       }
 
-      flag = list[list.length - 1]?.flag
+      const nextFlag = list[list.length - 1]?.flag
       const filteredList = list.filter((utxo) => utxo.value >= 600 && (useUnconfirmed || utxo.height > 0))
       allUtxos = [...allUtxos, ...filteredList]
+
+      if (!nextFlag || nextFlag === flag) {
+        hasMore = false
+        break
+      }
+      flag = nextFlag
     } catch (error) {
       console.error('Error fetching UTXOs:', error)
       hasMore = false
     }
   }
 
-  // console.log('allUtxos 返回数据：', JSON.stringify(allUtxos));
-  
   return allUtxos
 }
 
@@ -238,25 +232,59 @@ export async function getBtcUtxos(
       unconfirmed: "1",
     })) || [];
 
-    if (!useUnconfirmed) {
-      utxos = utxos.filter((utxo) => utxo.confirmed)
-    } else {
-      // utxos = await getSafeUtxos(address, utxos)
-    }
+  if (!useUnconfirmed) {
+    utxos = utxos.filter((utxo) => utxo.confirmed);
+  }
   // <1000 聪的小额 UTXO 是 MRC20/Pin 铭文载体，不可作为普通 BTC 花费；
-  // 1000 聪整可花（与服务端 btcMinSpendableSatoshi 同一规则）
-  utxos = utxos.filter((utxo) => utxo.satoshis >= 1000)
-  if (needRawTx) {
-    for (let utxo of utxos) {
-      utxo.rawTx = await fetchBtcTxHex(utxo.txId);
+  // 1000 聪整可花（与服务端 btcMinSpendableSatoshi 同一规则），并额外排除任何携带铭文标记的 UTXO
+  utxos = utxos.filter(
+    (utxo) =>
+      utxo.satoshis >= 1000 &&
+      (!utxo.inscriptions || utxo.inscriptions.length === 0)
+  );
+
+  const safeSet = useUnconfirmed
+    ? await getSafeUnspentOutputsSet(address)
+    : new Set<string>();
+
+  // 3-tier priority: confirmed -> Metalet-recorded safe change -> external unconfirmed;
+  // within each tier, largest first to minimize input count & miner fees.
+  utxos.sort((a, b) => {
+    const tierA = a.confirmed
+      ? 0
+      : safeSet.has(`${a.txId}:${a.outputIndex}`)
+      ? 1
+      : 2;
+    const tierB = b.confirmed
+      ? 0
+      : safeSet.has(`${b.txId}:${b.outputIndex}`)
+      ? 1
+      : 2;
+    if (tierA !== tierB) {
+      return tierA - tierB;
+    }
+    return b.satoshis - a.satoshis;
+  });
+
+  if (needRawTx && utxos.length > 0) {
+    const uniqueTxIds = Array.from(new Set(utxos.map((u) => u.txId)));
+    const rawTxCache = new Map<string, string>();
+    const batchSize = 6;
+    for (let i = 0; i < uniqueTxIds.length; i += batchSize) {
+      const chunk = uniqueTxIds.slice(i, i + batchSize);
+      await Promise.all(
+        chunk.map(async (txId) => {
+          const hex = await fetchBtcTxHex(txId);
+          rawTxCache.set(txId, hex);
+        })
+      );
+    }
+    for (const utxo of utxos) {
+      utxo.rawTx = rawTxCache.get(utxo.txId);
     }
   }
-  return utxos.sort((a, b) => {
-    if (a.confirmed !== b.confirmed) {
-      return b.confirmed ? 1 : -1;
-    }
-    return a.satoshis - b.satoshis;
-  });
+
+  return utxos;
 }
 
 export async function getMetaPin(pinId: string, needRawTx: boolean = false): Promise<MetaIDPin> {

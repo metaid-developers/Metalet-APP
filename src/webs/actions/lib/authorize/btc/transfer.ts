@@ -1,55 +1,72 @@
 import Decimal from "decimal.js";
 import { getBtcUtxos } from "@/queries/utxos";
 import { getCurrentWallet } from "@/lib/wallet";
-import { Chain, ScriptType } from "@metalet/utxo-wallet-service";
-import { broadcastBTCTx, getBTCTRate } from "@/queries/transaction";
-import { ToastView } from "@/constant/Widget";
+import { BtcWallet, Chain } from "@metalet/utxo-wallet-service";
+import {
+  broadcastBTCTx,
+  fetchBtcTxHex,
+  getBTCTRate,
+} from "@/queries/transaction";
+import { addMetaletSafeUtxo } from "@/wallet/wallet";
+import {
+  BTC_MIN_SPENDABLE_SATS,
+  buildAndSignBtcSend,
+} from "@/wallet/btcSendEngine";
 
 interface TransferParameters {
   toAddress: string;
-  satoshis: string;
+  satoshis: string | number;
   options?: { noBroadcast?: boolean; feeRate?: string | number };
 }
 
 export async function process(
   params: TransferParameters
 ): Promise<{ txId: string } | { txHex: string }> {
-  const wallet = await getCurrentWallet(Chain.BTC);
-  console.log(wallet.getAddress());
+  const wallet = (await getCurrentWallet(Chain.BTC)) as BtcWallet;
 
-  let feeRate = params.options?.feeRate;
-
-  if (!feeRate) {
-    const { list } = await getBTCTRate();
-    feeRate = list.find((item) => item.title === "Avg")?.feeRate;
-    throw Error("Request feeRate Error");
+  let feeRateRaw = params?.options?.feeRate;
+  if (feeRateRaw === undefined || feeRateRaw === null || feeRateRaw === "") {
+    const rateRes = await getBTCTRate();
+    feeRateRaw =
+      rateRes?.list?.find((item) => item.title === "Avg")?.feeRate ??
+      rateRes?.list?.[1]?.feeRate;
   }
 
-  feeRate = Number(feeRate);
-  console.log({ feeRate });
+  const feeRate = Number(feeRateRaw);
+  if (!Number.isFinite(feeRate) || feeRate < 1) {
+    throw new Error("Invalid BTC feeRate");
+  }
 
-  const utxos = await getBtcUtxos(
-    wallet.getAddress(),
-    wallet.getScriptType() === ScriptType.P2PKH
-  );
-  console.log("uuuuu  ", { utxos });
+  const amountSatoshis = new Decimal(params.satoshis || 0).round().toNumber();
+  if (amountSatoshis < BTC_MIN_SPENDABLE_SATS) {
+    throw new Error(
+      `Minimum BTC transfer amount is ${BTC_MIN_SPENDABLE_SATS} sats`
+    );
+  }
+
+  const utxos = await getBtcUtxos(wallet.getAddress(), false);
   if (!utxos.length) {
-    ToastView({
-      text: "Insufficient balance or wait for transaction confirmation",
-      type: "error",
-    });
-    return;
+    throw new Error(
+      "Insufficient spendable BTC balance or waiting for confirmation"
+    );
   }
 
-  const { psbt, rawTx } = wallet.send(
-    params.toAddress,
-    new Decimal(params.satoshis).div(1e8).toString(),
+  const built = await buildAndSignBtcSend({
+    wallet,
+    utxos,
+    recipientAddress: params.toAddress,
+    amountSatoshis,
     feeRate,
-    utxos
-  );
+    fetchRawTx: fetchBtcTxHex,
+  });
+
   if (params.options?.noBroadcast) {
-    return { txHex: psbt.extractTransaction().toHex() };
+    return { txHex: built.rawTx };
   }
-  const txId = await broadcastBTCTx(rawTx);
+
+  const txId = await broadcastBTCTx(built.rawTx);
+  if (txId) {
+    await addMetaletSafeUtxo(built.rawTx, txId);
+  }
   return { txId };
 }

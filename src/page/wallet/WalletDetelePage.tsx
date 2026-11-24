@@ -11,7 +11,12 @@ import {
   TitleBar,
   VerifyModal,
 } from "../../constant/Widget";
-import { wallets_key, createStorage } from "../../utils/AsyncStorageUtil";
+import {
+  wallets_key,
+  createStorage,
+  CurrentWalletIDKey,
+  CurrentAccountIDKey,
+} from "../../utils/AsyncStorageUtil";
 import { navigate } from "../../base/NavigationService";
 import { eventBus, refreshHomeLoadingEvent } from "../../utils/EventBus";
 import {
@@ -51,6 +56,10 @@ export default function WalletDetelePage({ route }) {
         });
         setIsDelete(true);
       } else {
+        await storage.delete(CurrentWalletIDKey);
+        await storage.delete(CurrentAccountIDKey);
+        await storage.delete("connections");
+        await storage.delete("autoPaymentList");
         await storage.set(wallets_key, wallets).then(() => {
           setTimeout(() => {
             setIsDelete(false);
@@ -68,9 +77,8 @@ export default function WalletDetelePage({ route }) {
 
       <VerifyModal
         isShow={isShow}
-        event={(inputText: string) => {
+        event={() => {
           setIsShow(false);
-          console.log(inputText);
           deleteWallet();
         }}
         eventCancel={() => {

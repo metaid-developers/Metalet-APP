@@ -26,6 +26,7 @@ import { getRandomID, goToWebScan, parseToSpace } from "@/utils/WalletUtils";
 import { broadcastBtc, fetchBtcFeed } from "@/api/metaletservice";
 import { navigate } from "@/base/NavigationService";
 import { addMetaletSafeUtxo } from "@/wallet/wallet";
+import { isValidBtcAddress } from "@/wallet/btcSendEngine";
 
 export default function PinNftTransferPage({ route }) {
   const { nftDetail } = route.params;
@@ -77,12 +78,20 @@ export default function PinNftTransferPage({ route }) {
   }, []);
 
   async function sendBRC20() {
+    const cleanAddress = inputAddress.trim();
+    const feeRateNum = parseFloat(feed);
+    if (!cleanAddress || !isValidBtcAddress(cleanAddress, metaletWallet.currentBtcWallet.getNetwork())) {
+      ToastView({ text: "Invalid recipient address", type: "error" });
+      return;
+    }
+    if (!Number.isFinite(feeRateNum) || feeRateNum < 1) {
+      ToastView({ text: "Invalid fee rate", type: "error" });
+      return;
+    }
+
     try {
       const needRawTx =
         metaletWallet.currentBtcWallet.getScriptType() === ScriptType.P2PKH;
-      // const utxo = await getInscriptionUtxo(nftDetail.inscriptionId, needRawTx);
-      console.log("nft", nftDetail);
-
       const metaPin = await getMetaPin(nftDetail.itemPinId, needRawTx);
       const [txId, outputIndex] = metaPin.output.split(":");
       const utxo = {
@@ -94,32 +103,23 @@ export default function PinNftTransferPage({ route }) {
       };
 
       const utxos = await getBtcUtxos(btcAddress, needRawTx);
-      // const { fee, rawTx, cost } = metaletWallet.currentBtcWallet.sendBRC20(
-      //   inputAddress,
-      //   [utxo],
-      //   parseFloat(feed),
-      //   utxos
-      // );
-
       const { fee, rawTx: _rawTx } = metaletWallet.currentBtcWallet!.signTx(
         SignType.Transfer,
         {
-          recipient: inputAddress,
+          recipient: cleanAddress,
           transferUTXOs: [utxo],
-          feeRate: parseFloat(feed)!,
+          feeRate: feeRateNum,
           utxos,
         }
       );
 
       if (_rawTx) {
-        console.log("rawTx", _rawTx);
         setfee(parseToSpace(fee.toString()));
         setRawTx(_rawTx);
         setConfirmDailogState(true);
       }
-    } catch (e) {
-      ToastView({ text: e.toString(), type: "error" });
-      console.log(e);
+    } catch (e: any) {
+      ToastView({ text: e?.message || String(e), type: "error" });
     }
   }
 
@@ -413,8 +413,13 @@ export default function PinNftTransferPage({ route }) {
               </TouchableWithoutFeedback>
 
               <TouchableWithoutFeedback
-                onPress={async () => {
-                  setFeed(feedReady);
+                onPress={() => {
+                  const parsed = Number(feedReady);
+                  if (!Number.isFinite(parsed) || parsed < 1) {
+                    ToastView({ text: "Invalid fee rate", type: "error" });
+                    return;
+                  }
+                  setFeed(String(Math.floor(parsed)));
                   setIsShowFeed(false);
                 }}
               >
@@ -569,14 +574,18 @@ export default function PinNftTransferPage({ route }) {
             // setTransactionID("txid023498493284");
             // setTransferSuccedDailogState(true);
 
-            const { code, message, processingTime, data } =
-              await broadcastBtc(rawTx);
-            if (data) {
-              // setIsShowLoading(false);
-              updateNeedRefreshHome(getRandomID());
-              setTransactionID(data);
-              setTransferSuccedDailogState(true);
-              addMetaletSafeUtxo(rawTx, data);
+            try {
+              const { message, data } = await broadcastBtc(rawTx!);
+              if (data) {
+                await addMetaletSafeUtxo(rawTx!, data);
+                updateNeedRefreshHome(getRandomID());
+                setTransactionID(data);
+                setTransferSuccedDailogState(true);
+              } else {
+                ToastView({ text: message || "Broadcast failed", type: "error" });
+              }
+            } catch (err: any) {
+              ToastView({ text: err?.message || "Broadcast failed", type: "error" });
             }
           }}
         />

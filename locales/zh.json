@@ -120,5 +120,16 @@
   "n_web_response_notice": "您即将访问第三方网站，请确保该链接安全且可靠，避免造成资产损失。同时，你接受你对第三方网站的任何使用将受限于第三方网站的条款并受其约束。你同意对于你使用第三方网让所导致的任何损失、损害及任何其他后果，Metalet 钱包及关联方不承担任何 责任。",
   "n_web_response_title": "跳转提示",
   "n_web_response_confirm": "下次打开第三方网站无需提示",
-  "s_toolkit":"工具箱"
+  "s_toolkit": "工具箱",
+  "c_max_sendable": "最大可发送",
+  "c_invalid_address": "接收地址格式不正确",
+  "c_invalid_fee_rate": "请输入有效的费率（>= 1）",
+  "c_insufficient_funds": "可用余额不足",
+  "c_insufficient_fee_title": "余额不足以支付矿工费",
+  "c_insufficient_fee_notice": "转账需预留矿工费，您可直接按扣除矿工费后的最大可用金额发送。",
+  "c_use_max_and_continue": "按最大金额发送",
+  "c_min_btc_amount": "最小转账金额为 0.00001 BTC（1000 聪）",
+  "c_broadcast_failed": "交易广播失败",
+  "w_dapp_verify_notice": "请验证钱包密码以授权此 DApp 操作",
+  "w_view_tx_details": "查看交易详情"
 }
