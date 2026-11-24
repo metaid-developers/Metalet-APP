@@ -13,6 +13,7 @@ import { useData } from "../hooks/MyProvider";
 import {
   AsyncStorageUtil,
   account_select_key,
+  is_show_pay_key,
   wallet_mode_cold,
   wallet_mode_hot,
   wallet_mode_observer,
@@ -169,28 +170,43 @@ export default function SplashPage(props) {
   }
 
   async function checkUpgrade() {
-    // updateIsShowPay(1);
-    if (platformNow === "android") {
-      const check: UpdateData = await fetchCheckUpgrade("android");
-      console.log(JSON.stringify(check));
-      const showCode = check.data.aavc;
-      updateIsShowPay(1);
-      // if (versionCode >= showCode) {
-      //   updateIsShowPay(0);
-      // } else {
-      //   updateIsShowPay(1);
-      // }
-    } else {
-      // iavc 比当前版本大 1 为下一次更新的版本号
-      const check: UpdateData = await fetchCheckUpgrade("ios");
-      console.log(JSON.stringify(check));
-      // const showCode = check.data.iavc;
-      const showCode = check.data.iavc;
-      console.log("showCode", showCode);
-      if (parseFloat(buildNumber) >= showCode) {
-        updateIsShowPay(0);
-        console.log("no GO");
+    try {
+      if (platformNow === "android") {
+        updateIsShowPay(1);
+        const check: UpdateData = await fetchCheckUpgrade("android");
+        if (check) {
+          console.log(JSON.stringify(check));
+        }
       } else {
+        const cached = await AsyncStorageUtil.getItem(is_show_pay_key);
+        if (
+          cached &&
+          cached.buildNumber === buildNumber &&
+          (cached.value === 0 || cached.value === 1)
+        ) {
+          updateIsShowPay(cached.value);
+        }
+
+        // iavc 比当前版本大 1 为下一次更新的版本号
+        const check: UpdateData = await fetchCheckUpgrade("ios");
+        if (check?.data?.iavc != null) {
+          console.log(JSON.stringify(check));
+          const showCode = check.data.iavc;
+          console.log("showCode", showCode);
+          const nextShowPay = parseFloat(buildNumber) >= showCode ? 0 : 1;
+          updateIsShowPay(nextShowPay);
+          await AsyncStorageUtil.setItem(is_show_pay_key, {
+            buildNumber,
+            value: nextShowPay,
+          });
+          if (nextShowPay === 0) {
+            console.log("no GO");
+          }
+        }
+      }
+    } catch (e) {
+      console.log("SplashPage checkUpgrade error", e);
+      if (platformNow === "android") {
         updateIsShowPay(1);
       }
     }

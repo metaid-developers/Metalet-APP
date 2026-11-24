@@ -93,6 +93,8 @@ export const wallet_mode_observer = "observer";
 export const wallet_language_key = "wallet_language_key";
 export const wallet_language_en = "en";
 export const wallet_language_zh = "zh";
+export const is_show_pay_key = "is_show_pay_key";
+export const dapp_list_cache_prefix = "dapp_list_cache_";
 
 //创建数据
 export const AsyncStorageUtil = {

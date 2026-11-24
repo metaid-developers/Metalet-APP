@@ -14,6 +14,25 @@ export const BTC_NFT_URL =
 //资产价格
 export const BALANCE_PRICE_URL = BASE_METALET_URL + "/wallet-api/v3/coin/price";
 
+const DEFAULT_TIMEOUT_MS = 15000;
+
+async function fetchWithTimeout(
+  url: string,
+  options: RequestInit,
+  timeoutMs: number = DEFAULT_TIMEOUT_MS
+): Promise<Response> {
+  if (typeof AbortController === "undefined") {
+    return fetch(url, options);
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 //get
 export const get = async (
   url: string,
@@ -21,7 +40,7 @@ export const get = async (
   params?: {}
 ) => {
   // 将参数拼接到URL中
-  let queryString;
+  let queryString = "";
   if (params !== undefined) {
     queryString = Object.keys(params)
       .map(
@@ -30,19 +49,23 @@ export const get = async (
       .join("&");
   }
 
-  const fullUrl = isFullUrl ? url : `${url}?${queryString}`;
+  const fullUrl = isFullUrl
+    ? url
+    : queryString
+    ? `${url}?${queryString}`
+    : url;
   //   const fullUrl = `${BASE_MVC_API_URL}${url}?${queryString}`;
   // console.log("fullUrl", fullUrl);
 
   try {
-    const response = await fetch(fullUrl, {
+    const response = await fetchWithTimeout(fullUrl, {
       method: "GET",
       headers: {
         "Content-Type": "application/json",
       },
       // body:JSON.stringify(params)
     });
-    
+
     if (!response.ok) {
       console.log("fullUrl请求出错的接口 ： ", fullUrl);
       return null;
@@ -54,6 +77,7 @@ export const get = async (
     console.log("Get Rqeuest Error:", fullUrl);
 
     console.error("Get Rqeuest Error:", error);
+    return null;
     // throw error;
   }
 };
@@ -62,7 +86,7 @@ export const post = async (url, data = {}) => {
   // console.log("data "+JSON.stringify(data));
 
   try {
-    const response = await fetch(url, {
+    const response = await fetchWithTimeout(url, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -81,6 +105,7 @@ export const post = async (url, data = {}) => {
   } catch (error) {
     console.log("Get Rqeuest Error:", url);
     console.error("Post Rqeuest Error:", JSON.stringify(error));
+    return null;
     // throw error;
   }
 };

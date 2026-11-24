@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useState } from "react";
+import { Platform } from "react-native";
 import MetaletWallet from "../wallet/MetaletWallet";
 import { WalletBean } from "../bean/WalletBean";
 import { network_all } from "../utils/AsyncStorageUtil";
@@ -150,7 +151,7 @@ export const UserProvider = ({ children }) => {
     setBtcBalance(newData);
   };
 
-  const [isShowPay, setIsShowPay] = useState(0);
+  const [isShowPay, setIsShowPay] = useState(Platform.OS === "android" ? 1 : 0);
   const updateIsShowPay = (newData) => {
     setIsShowPay(newData);
   };

@@ -44,6 +44,7 @@ import {
   wallet_language_key,
   wallet_mode_observer,
   network_doge,
+  is_show_pay_key,
 } from "../utils/AsyncStorageUtil";
 import { AddressType, Chain } from "@metalet/utxo-wallet-service";
 import { BtcWallet, MvcWallet } from "@metalet/utxo-wallet-service";
@@ -241,28 +242,43 @@ export default function HomePage({ navigation }) {
   }
 
   async function checkUpgrade() {
-    //android 更新跟当前的应用的Code 保持一致即可
-    if (platformNow === "android") {
-      const check: UpdateData = await fetchCheckUpgrade("android");
-      console.log(JSON.stringify(check));
-      const codeVersion = check.data.version_code;
-      // setUpdateUrl(check.data.url);
-      setUpdateUrl(check.data.apkUrl);
-      if (codeVersion > versionCode) {
-        setUpdate(true);
-      }
-    } else {
-      // 36 codeVersion改为当前版本
-      const check: UpdateData = await fetchCheckUpgrade("ios");
-      // console.log(JSON.stringify(check));
-      const codeVersion = check.data.version_code;
-      setUpdateUrl(check.data.url);
-      console.log("codeVersion", codeVersion);
-      console.log("buildNumber", buildNumber);
+    try {
+      //android 更新跟当前的应用的Code 保持一致即可
+      if (platformNow === "android") {
+        updateIsShowPay(1);
+        const check: UpdateData = await fetchCheckUpgrade("android");
+        if (!check?.data) return;
+        console.log(JSON.stringify(check));
+        const codeVersion = check.data.version_code;
+        setUpdateUrl(check.data.apkUrl);
+        if (codeVersion > versionCode) {
+          setUpdate(true);
+        }
+      } else {
+        // 36 codeVersion改为当前版本
+        const check: UpdateData = await fetchCheckUpgrade("ios");
+        if (!check?.data) return;
+        const codeVersion = check.data.version_code;
+        setUpdateUrl(check.data.url);
+        console.log("codeVersion", codeVersion);
+        console.log("buildNumber", buildNumber);
 
-      if (codeVersion > parseFloat(buildNumber)) {
-        setUpdate(true);
+        if (check.data.iavc != null) {
+          const nextShowPay =
+            parseFloat(buildNumber) >= check.data.iavc ? 0 : 1;
+          updateIsShowPay(nextShowPay);
+          await AsyncStorageUtil.setItem(is_show_pay_key, {
+            buildNumber,
+            value: nextShowPay,
+          });
+        }
+
+        if (codeVersion > parseFloat(buildNumber)) {
+          setUpdate(true);
+        }
       }
+    } catch (e) {
+      console.log("HomePage checkUpgrade error", e);
     }
   }
 

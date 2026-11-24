@@ -3,287 +3,420 @@ import {
   Text,
   Image,
   ScrollView,
-  FlatList,
-  TouchableWithoutFeedback,
+  TouchableOpacity,
+  ActivityIndicator,
+  RefreshControl,
 } from "react-native";
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { metaStyles } from "@/constant/Constants";
+import { useFocusEffect } from "@react-navigation/native";
+import { metaStyles, themeColor } from "@/constant/Constants";
 import { METALET_WALLET_PREFIX } from "@/queries/hosts";
-import { navigate, navigatePush } from "@/base/NavigationService";
-import { Recommend } from "@/api/type/DappListBean";
+import { navigatePush } from "@/base/NavigationService";
+import { Data, Recommend } from "@/api/type/DappListBean";
 import { fetchDappList } from "@/api/metaletservice";
+import {
+  AsyncStorageUtil,
+  dapp_list_cache_prefix,
+} from "@/utils/AsyncStorageUtil";
+import useNetworkStore from "@/stores/useNetworkStore";
+
+function normalizeArray(value: unknown): Recommend[] {
+  return Array.isArray(value) ? (value as Recommend[]) : [];
+}
+
+function resolveAssetUri(path?: string): string | undefined {
+  if (!path) return undefined;
+  if (path.startsWith("http://") || path.startsWith("https://")) {
+    return path;
+  }
+  return `${METALET_WALLET_PREFIX}${path}`;
+}
 
 export default function DappsPage() {
-  let [topList, setTopList] = useState<Recommend[]>();
-  let [bridgeList, setBridgeList] = useState<Recommend[]>();
-  let [marketList, setMarketList] = useState<Recommend[]>();
-  let [metaSoList, setMetaSoList] = useState<Recommend[]>();
-  let [toolsList, setToolsList] = useState<Recommend[]>();
+  const { network } = useNetworkStore();
+  const cacheKey = `${dapp_list_cache_prefix}${network || "livenet"}`;
 
-  useEffect(() => {
-    refresh();
+  const [topList, setTopList] = useState<Recommend[]>([]);
+  const [topsFallbackList, setTopsFallbackList] = useState<Recommend[]>([]);
+  const [bridgeList, setBridgeList] = useState<Recommend[]>([]);
+  const [marketList, setMarketList] = useState<Recommend[]>([]);
+  const [metaSoList, setMetaSoList] = useState<Recommend[]>([]);
+  const [toolsList, setToolsList] = useState<Recommend[]>([]);
+  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
+  const [hasError, setHasError] = useState<boolean>(false);
+
+  const hasDataRef = useRef<boolean>(false);
+  const lastFetchedAtRef = useRef<number>(0);
+
+  const applyDappData = useCallback((data?: Partial<Data> | null) => {
+    const nextRecommend = normalizeArray(data?.recommend);
+    const nextTops = normalizeArray(data?.tops);
+    const nextBridge = normalizeArray(data?.classify?.Bridge);
+    const nextMarket = normalizeArray(data?.classify?.MarketPlace);
+    const nextMetaSo = normalizeArray(data?.classify?.MetaSo);
+    const nextTools = normalizeArray(data?.classify?.Tools);
+
+    setTopList(nextRecommend);
+    setTopsFallbackList(nextTops);
+    setBridgeList(nextBridge);
+    setMarketList(nextMarket);
+    setMetaSoList(nextMetaSo);
+    setToolsList(nextTools);
+
+    const anyData =
+      nextRecommend.length > 0 ||
+      nextTops.length > 0 ||
+      nextBridge.length > 0 ||
+      nextMarket.length > 0 ||
+      nextMetaSo.length > 0 ||
+      nextTools.length > 0;
+    hasDataRef.current = anyData;
+    return anyData;
   }, []);
 
-  async function refresh() {
-    const dappList = await fetchDappList();
-    setTopList([...dappList.data.recommend]);
-    setBridgeList([...dappList.data.classify.Bridge]);
-    setMarketList([...dappList.data.classify.MarketPlace]);
-    setMetaSoList([...dappList.data.classify.MetaSo]);
-    setToolsList([...dappList.data.classify.Tools]);
-    // console.log("DappsPage dappList: ", JSON.stringify(dappList));
-  }
-  const ListItem = ({ index, item }) => {
+  const refresh = useCallback(
+    async (options?: { manual?: boolean }) => {
+      const manual = Boolean(options?.manual);
+      if (manual) {
+        setIsRefreshing(true);
+      } else if (!hasDataRef.current) {
+        setIsLoading(true);
+      }
+      setHasError(false);
+
+      try {
+        const cached = await AsyncStorageUtil.getItem(cacheKey);
+        if (cached && !hasDataRef.current) {
+          applyDappData(cached);
+          setIsLoading(false);
+        }
+
+        const dappList = await fetchDappList();
+        if (dappList && dappList.code === 0 && dappList.data) {
+          applyDappData(dappList.data);
+          lastFetchedAtRef.current = Date.now();
+          await AsyncStorageUtil.setItem(cacheKey, dappList.data);
+          setHasError(false);
+        } else if (!hasDataRef.current) {
+          setHasError(true);
+        }
+      } catch (error) {
+        console.log("DappsPage refresh error:", error);
+        if (!hasDataRef.current) {
+          setHasError(true);
+        }
+      } finally {
+        setIsLoading(false);
+        setIsRefreshing(false);
+      }
+    },
+    [applyDappData, cacheKey]
+  );
+
+  useEffect(() => {
+    hasDataRef.current = false;
+    lastFetchedAtRef.current = 0;
+    refresh();
+  }, [refresh]);
+
+  useFocusEffect(
+    useCallback(() => {
+      const stale = Date.now() - lastFetchedAtRef.current > 60000;
+      if (!hasDataRef.current || stale) {
+        refresh();
+      }
+    }, [refresh])
+  );
+
+  const openDapp = useCallback((item?: Recommend) => {
+    if (!item?.url) return;
+    navigatePush("WebsPage", {
+      url: item.url,
+      icon: resolveAssetUri(item.icon) || "",
+    });
+  }, []);
+
+  const recommendRows = useMemo(() => {
+    const rows: Recommend[][] = [];
+    for (let i = 0; i < topList.length; i += 2) {
+      rows.push(topList.slice(i, i + 2));
+    }
+    return rows;
+  }, [topList]);
+
+  const sections = useMemo(() => {
+    const list = [
+      { title: "Marketplace", data: marketList },
+      { title: "Bridge", data: bridgeList },
+      { title: "MetaSo", data: metaSoList },
+      { title: "Tools", data: toolsList },
+    ].filter((s) => s.data.length > 0);
+
+    if (list.length === 0 && topsFallbackList.length > 0) {
+      list.push({ title: "Top", data: topsFallbackList });
+    }
+    return list;
+  }, [marketList, bridgeList, metaSoList, toolsList, topsFallbackList]);
+
+  const renderListItem = (item: Recommend, index: number, sectionTitle: string) => {
+    const iconUri = resolveAssetUri(item.icon);
     return (
-      <TouchableWithoutFeedback
+      <TouchableOpacity
+        key={`${sectionTitle}-${item.url || item.name}-${index}`}
+        activeOpacity={0.7}
+        onPress={() => openDapp(item)}
         style={{
-          flexDirection: "row", // flex-row
-          alignItems: "center", // items-center
-          gap: 8, // gap-x-2 → 2 * 4 = 8 (horizontal spacing between child elements)
-          width: "100%", // w-full
-          marginTop: 20,
-        }}
-        onPress={() => {
-          navigatePush("WebsPage", {
-            url: item.url,
-            icon: `${METALET_WALLET_PREFIX}${item.icon}`,
-          });
+          flexDirection: "row",
+          alignItems: "center",
+          width: "100%",
+          paddingVertical: 8,
+          marginTop: 4,
         }}
       >
+        <Image
+          style={{
+            width: 48,
+            height: 48,
+            borderRadius: 16,
+            backgroundColor: "#F5F7F9",
+          }}
+          source={iconUri ? { uri: iconUri } : undefined}
+        />
         <View
           style={{
-            flexDirection: "row",
-            alignItems: "center",
-            gap: 8,
-            marginTop: 13,
+            flex: 1,
+            flexDirection: "column",
+            marginLeft: 12,
           }}
         >
-          <Image
+          <Text
+            numberOfLines={1}
             style={{
-              width: 48, // w-12 → 12 * 4 = 48 (单位：像素)
-              height: 48, // h-12 → 12 * 4 = 48 (单位：像素)
-              borderRadius: 16, // rounded-2xl → 2 * 8 = 16 (单位：像素)
-            }}
-            source={{
-              uri: `${METALET_WALLET_PREFIX}${item.icon}`,
-            }}
-          />
-          <View
-            style={{
-              flex: 1, // flex-1：使视图填满父容器的剩余空间
-              flexDirection: "column", // flex-col：设置为垂直排列
-              gap: 4, // gap-y-1：在垂直方向上设置间距（1单位通常等于4px，所以下面设置为4px）
+              fontSize: 14,
+              fontWeight: "500",
+              color: "#333333",
             }}
           >
-            <Text
-              style={{
-                fontSize: 14, // text-sm：小号字体，一般是14px
-                fontWeight: "500", // font-medium：中等权重的字体
-              }}
-            >
-              {item.name}
-            </Text>
-            <Text
-              numberOfLines={2}
-              style={{
-                color: "#666666", // text-[#666666]：指定文字颜色为 #666666
-                fontSize: 12, // text-xs：小号字体，通常是12px
-                width: "100%", // w-full：宽度占满父容器
-              }}
-            >
-              {item.desc}
-            </Text>
-          </View>
+            {item.name}
+          </Text>
+          <Text
+            numberOfLines={2}
+            style={{
+              color: "#666666",
+              fontSize: 12,
+              marginTop: 4,
+            }}
+          >
+            {item.desc}
+          </Text>
         </View>
-      </TouchableWithoutFeedback>
+      </TouchableOpacity>
     );
   };
 
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: "#fff" }}>
+    <SafeAreaView
+      edges={["top", "left", "right"]}
+      style={{ flex: 1, backgroundColor: "#fff" }}
+    >
       <View
         style={{
           flex: 1,
-          marginTop: 20,
-          marginHorizontal: 20,
-          marginBottom: 5,
           backgroundColor: "#fff",
         }}
       >
-        <Text style={[{ textAlign: "left" }, metaStyles.titleText]}>DApp</Text>
-        <Text style={{ fontWeight: "bold", marginTop: 20 }}>Recommended</Text>
-
-        <View
-          style={{
-            flexDirection: "row",
-            flexWrap: "wrap",
-            marginTop: 10,
-            gap: 10,
-          }}
+        <Text
+          style={[
+            { textAlign: "left", marginTop: 20, marginHorizontal: 20 },
+            metaStyles.titleText,
+          ]}
         >
-          <TouchableWithoutFeedback
-            style={{ flex: 1 }}
-            onPress={() => {
-              navigate("WebsPage", {
-                url: topList?.[0]?.url,
-              });
+          DApp
+        </Text>
+
+        {isLoading && !hasDataRef.current ? (
+          <View
+            style={{
+              flex: 1,
+              alignItems: "center",
+              justifyContent: "center",
             }}
           >
-            <View style={{ flex: 1 }}>
-              <Image
-                style={{
-                  width: "100%",
-                  aspectRatio: 1,
-                  borderRadius: 16,
-                }}
-                source={{
-                  uri: `${METALET_WALLET_PREFIX}${topList?.[0]?.recover}`,
-                }}
-              />
-              <View
-                style={{
-                  backgroundColor: "#0F0503",
-                  height: 50,
-                  width: "100%",
-                  position: "absolute",
-                  bottom: 0,
-                  flexDirection: "row",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  paddingHorizontal: 8, // px-2 ≈ 8px
-                  borderBottomLeftRadius: 16, // 2xl ≈ 16px
-                  borderBottomRightRadius: 16,
-                }}
-              >
-                <View style={{ flex: 1 }}>
-                  <Text style={{ color: "white", fontWeight: "bold" }}>
-                    {topList?.[0]?.name}
-                  </Text>
-                  <Text style={{ color: "white", fontSize: 12 }}>
-                    {topList?.[0]?.desc}
-                  </Text>
-                </View>
-
-                {/* <Image
-                style={{
-                  width: 30, // w-12 → 12 * 4 = 48
-                  height: 30, // h-12 → 48
-                  borderRadius: 12, // rounded-xl ≈ 12
-                  marginTop: -24, // -mt-6 → -6 * 4 = -24
-                }}
-                source={{
-                  //   uri: `${METALET_WALLET_PREFIX}${recommend.icon}`,
-                  uri: "https://www.metalet.space/wallet-api/v3/dapp/icon/icon-orders-exchange.png",
-                }}
-              /> */}
-              </View>
-            </View>
-          </TouchableWithoutFeedback>
-
-          <TouchableWithoutFeedback
-            style={{ flex: 1 }}
-            onPress={() => {
-              navigate("WebsPage", {
-                url: topList?.[1]?.url,
-              });
-            }}
-          >
-            <View style={{ flex: 1 }}>
-              <Image
-                style={{
-                  width: "100%",
-                  aspectRatio: 1,
-                  borderRadius: 16,
-                }}
-                source={{
-                  uri: `${METALET_WALLET_PREFIX}${topList?.[1]?.recover}`,
-                }}
-              />
-              <View
-                style={{
-                  backgroundColor: "#382EA8",
-                  height: 50,
-                  width: "100%",
-                  position: "absolute",
-                  bottom: 0,
-                  flexDirection: "row",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  paddingHorizontal: 8, // px-2 ≈ 8px
-                  borderBottomLeftRadius: 16, // 2xl ≈ 16px
-                  borderBottomRightRadius: 16,
-                }}
-              >
-                <View style={{ flex: 1 }}>
-                  <Text style={{ color: "white", fontWeight: "bold" }}>
-                    {topList?.[1]?.name}
-                  </Text>
-                  <Text style={{ color: "white", fontSize: 12 }}>
-                    {topList?.[1]?.desc}
-                  </Text>
-                </View>
-                {/* <Image
-                source={{
-                  uri: `${METALET_WALLET_PREFIX}${"/v3/dapp/icon/recover-octopus.png"}`,
-                }}
-              /> */}
-              </View>
-            </View>
-          </TouchableWithoutFeedback>
-        </View>
-
-        <ScrollView
-          style={{
-            marginTop: 20,
-            flex: 1, // flex-1
-            width: "100%", // w-full
-          }}
-        >
-          <View style={{ flex: 1 }}>
-            <Text style={{ fontWeight: "bold", marginTop: 3 }}>
-              Marketplace
-            </Text>
-            <FlatList
-              scrollEnabled={false}
-              data={marketList}
-              renderItem={ListItem}
-              keyExtractor={(item, index) => item.name}
-              showsVerticalScrollIndicator={false}
-              style={{ marginTop: 3 }}
-            />
-
-            <Text style={{ fontWeight: "bold", marginTop: 15 }}>Bridge</Text>
-            <FlatList
-              scrollEnabled={false}
-              data={bridgeList}
-              renderItem={ListItem}
-              keyExtractor={(item, index) => item.name}
-              showsVerticalScrollIndicator={false}
-              style={{ marginTop: 3 }}
-            />
-
-            <Text style={{ fontWeight: "bold", marginTop: 15 }}>MetaSo</Text>
-            <FlatList
-              scrollEnabled={false}
-              data={metaSoList}
-              renderItem={ListItem}
-              keyExtractor={(item, index) => item.name}
-              showsVerticalScrollIndicator={false}
-              style={{ marginTop: 3 }}
-            />
-
-            <Text style={{ fontWeight: "bold", marginTop: 15 }}>Tools</Text>
-            <FlatList
-              scrollEnabled={false}
-              data={toolsList}
-              renderItem={ListItem}
-              keyExtractor={(item, index) => item.name}
-              showsVerticalScrollIndicator={false}
-              style={{ marginTop: 3 }}
-            />
+            <ActivityIndicator size="large" color={themeColor} />
           </View>
-        </ScrollView>
+        ) : hasError && !hasDataRef.current ? (
+          <View
+            style={{
+              flex: 1,
+              alignItems: "center",
+              justifyContent: "center",
+              paddingHorizontal: 32,
+            }}
+          >
+            <Text
+              style={{
+                color: "#666666",
+                fontSize: 14,
+                textAlign: "center",
+                marginBottom: 16,
+              }}
+            >
+              Failed to load DApps. Please check your network and try again.
+            </Text>
+            <TouchableOpacity
+              activeOpacity={0.8}
+              onPress={() => refresh({ manual: true })}
+              style={{
+                backgroundColor: themeColor,
+                paddingHorizontal: 24,
+                paddingVertical: 10,
+                borderRadius: 20,
+              }}
+            >
+              <Text style={{ color: "#FFFFFF", fontWeight: "600", fontSize: 14 }}>
+                Retry
+              </Text>
+            </TouchableOpacity>
+          </View>
+        ) : (
+          <ScrollView
+            style={{ flex: 1 }}
+            contentContainerStyle={{
+              paddingHorizontal: 20,
+              paddingTop: 16,
+              paddingBottom: 24,
+            }}
+            showsVerticalScrollIndicator={false}
+            refreshControl={
+              <RefreshControl
+                refreshing={isRefreshing}
+                onRefresh={() => refresh({ manual: true })}
+                tintColor={themeColor}
+                colors={[themeColor]}
+              />
+            }
+          >
+            {recommendRows.length > 0 && (
+              <View style={{ marginBottom: 12 }}>
+                <Text
+                  style={{
+                    fontWeight: "bold",
+                    fontSize: 14,
+                    color: "#333333",
+                  }}
+                >
+                  Recommended
+                </Text>
+
+                {recommendRows.map((row, rowIndex) => (
+                  <View
+                    key={`recommend-row-${rowIndex}`}
+                    style={{
+                      flexDirection: "row",
+                      marginTop: 10,
+                    }}
+                  >
+                    {row.map((item, colIndex) => {
+                      const recoverUri = resolveAssetUri(
+                        item.recover || item.icon
+                      );
+                      const fallbackColor =
+                        (rowIndex * 2 + colIndex) % 2 === 0
+                          ? "#0F0503"
+                          : "#382EA8";
+                      return (
+                        <TouchableOpacity
+                          key={`recommend-${item.url || item.name}-${colIndex}`}
+                          activeOpacity={0.85}
+                          onPress={() => openDapp(item)}
+                          style={{
+                            flex: 1,
+                            aspectRatio: 1,
+                            borderRadius: 16,
+                            overflow: "hidden",
+                            backgroundColor: "#F5F7F9",
+                            marginRight: colIndex === 0 ? 5 : 0,
+                            marginLeft: colIndex === 1 ? 5 : 0,
+                          }}
+                        >
+                          {recoverUri ? (
+                            <Image
+                              style={{
+                                width: "100%",
+                                height: "100%",
+                              }}
+                              resizeMode="cover"
+                              source={{ uri: recoverUri }}
+                            />
+                          ) : null}
+                          <View
+                            style={{
+                              backgroundColor: item.themeColor || fallbackColor,
+                              minHeight: 50,
+                              width: "100%",
+                              position: "absolute",
+                              bottom: 0,
+                              flexDirection: "row",
+                              alignItems: "center",
+                              paddingHorizontal: 10,
+                              paddingVertical: 6,
+                            }}
+                          >
+                            <View style={{ flex: 1 }}>
+                              <Text
+                                numberOfLines={1}
+                                style={{
+                                  color: "#FFFFFF",
+                                  fontWeight: "bold",
+                                  fontSize: 13,
+                                }}
+                              >
+                                {item.name}
+                              </Text>
+                              <Text
+                                numberOfLines={1}
+                                style={{
+                                  color: "rgba(255,255,255,0.85)",
+                                  fontSize: 12,
+                                  marginTop: 1,
+                                }}
+                              >
+                                {item.desc}
+                              </Text>
+                            </View>
+                          </View>
+                        </TouchableOpacity>
+                      );
+                    })}
+                    {row.length === 1 && (
+                      <View style={{ flex: 1, marginLeft: 5 }} />
+                    )}
+                  </View>
+                ))}
+              </View>
+            )}
+
+            {sections.map((section) => (
+              <View key={section.title} style={{ marginTop: 12 }}>
+                <Text
+                  style={{
+                    fontWeight: "bold",
+                    fontSize: 14,
+                    color: "#333333",
+                    marginBottom: 4,
+                  }}
+                >
+                  {section.title}
+                </Text>
+                {section.data.map((item, idx) =>
+                  renderListItem(item, idx, section.title)
+                )}
+              </View>
+            ))}
+          </ScrollView>
+        )}
       </View>
     </SafeAreaView>
   );
