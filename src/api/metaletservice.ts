@@ -16,7 +16,12 @@ import {
   PreInscribeData,
 } from "./type/Inscribe";
 import { MvcFtData, MvcFtRecordData } from "./type/MvcFtData";
-import { MvcNftData, MvcNftDetail, MvcNftListObject } from "./type/MvcNftData";
+import {
+  MvcNftData,
+  MvcNftDetail,
+  MvcNftListObject,
+  MvcNftPageData,
+} from "./type/MvcNftData";
 import { MvcFtPriceData } from "./type/Price";
 import { getWalletNetwork } from "@/utils/WalletUtils";
 import { UpdateData } from "./type/Update";
@@ -457,16 +462,26 @@ export async function fetchMrc20Price(): Promise<MvcFtPriceData> {
 export async function fetchMvcNftSerList(
   address: string,
   codeHash: string,
-  genesis: string
-): Promise<MvcNftDetail[]> {
+  genesis: string,
+  size: number = 10,
+  flag: string = ""
+): Promise<MvcNftPageData> {
   const network = await getWalletNetwork(Chain.BTC);
   const result: RootDataObject2 = await get(
     BASE_METALET_URL + BASE_METALET_V4_URL + "/address/contract/nft/utxo-list",
     false,
-    { net: network, address: address, codehash: codeHash, genesis: genesis }
+    {
+      net: network,
+      address,
+      codehash: codeHash,
+      genesis,
+      size,
+      flag,
+    }
   );
-  const data = result.data.list as MvcNftDetail[];
-  return data;
+  const list = result.data.list as MvcNftDetail[];
+  const nextFlag = list[list.length - 1]?.flag || null;
+  return { list, nextFlag };
 }
 
 export async function checkHasNetWork() {

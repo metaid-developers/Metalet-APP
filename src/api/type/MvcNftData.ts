@@ -77,6 +77,11 @@ export interface MvcNftSerListData {
   tokenSupply: number;
 }
 
+export interface MvcNftPageData {
+  list: MvcNftDetail[];
+  nextFlag: string | null;
+}
+
 export interface MvcNftDetail {
   address: string;
   txId: string;

@@ -6,14 +6,10 @@ import {
   Dimensions,
   StyleSheet,
   TouchableWithoutFeedback,
-  Platform,
+  ActivityIndicator,
 } from "react-native";
-import React, { useEffect, useState } from "react";
-import { BASE_METALET_URL, get } from "../utils/Api";
-import {
-  MvcGenesisItemBean,
-  RootMvcGenesisBeanObject,
-} from "../bean/MvcGenesisBean";
+import type { ListRenderItemInfo } from "react-native";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { TitleBar } from "../constant/Widget";
 import { getShowImageUrl } from "../utils/MetaFunUiils";
@@ -22,67 +18,79 @@ import { useData } from "@/hooks/MyProvider";
 import { MvcNftDetail } from "@/api/type/MvcNftData";
 import { fetchMvcNftSerList } from "@/api/metaletservice";
 
+const NFT_PAGE_SIZE = 10;
+
 export default function MvcNftListPage({ props, route }) {
   const { myObject } = route.params;
-  // let [genesisNftList, setGenesisNftList] = useState<MvcGenesisItemBean[]>([]);
-  let [genesisNftList, setGenesisNftList] = useState<MvcNftDetail[]>([]);
-  const { mvcAddress, updateMvcAddress } = useData();
+  const [genesisNftList, setGenesisNftList] = useState<MvcNftDetail[]>([]);
+  const [refreshing, setRefreshing] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const { mvcAddress } = useData();
+  const nextFlagRef = useRef("");
+  const hasMoreRef = useRef(true);
+  const loadingRef = useRef(false);
 
-  let page = 1;
-  let pageSize = 30;
+  const loadNftPage = useCallback(
+    async (reset: boolean = false) => {
+      if (loadingRef.current || (!reset && !hasMoreRef.current)) {
+        return;
+      }
+
+      loadingRef.current = true;
+      if (reset) {
+        setRefreshing(true);
+      } else {
+        setLoadingMore(true);
+      }
+      const currentFlag = reset ? "" : nextFlagRef.current;
+
+      try {
+        const page = await fetchMvcNftSerList(
+          mvcAddress,
+          myObject.codehash,
+          myObject.genesis,
+          NFT_PAGE_SIZE,
+          currentFlag,
+        );
+        const nextFlag = page.nextFlag || "";
+
+        if (reset) {
+          setGenesisNftList(page.list);
+        } else {
+          setGenesisNftList((currentList) => {
+            const existing = new Set(
+              currentList.map((item) => `${item.txId}:${item.txIndex}`),
+            );
+            const newItems = page.list.filter(
+              (item) => !existing.has(`${item.txId}:${item.txIndex}`),
+            );
+            return [...currentList, ...newItems];
+          });
+        }
+
+        nextFlagRef.current = nextFlag;
+        hasMoreRef.current =
+          page.list.length === NFT_PAGE_SIZE &&
+          nextFlag !== "" &&
+          nextFlag !== "0" &&
+          nextFlag !== currentFlag;
+      } catch (e) {
+        console.log("读取数据信息错误", e);
+      } finally {
+        loadingRef.current = false;
+        setRefreshing(false);
+        setLoadingMore(false);
+      }
+    },
+    [mvcAddress, myObject.codehash, myObject.genesis],
+  );
 
   useEffect(() => {
-    getNftListData();
-  }, []);
+    void loadNftPage(true);
+  }, [loadNftPage]);
 
-  async function getNftListData() {
-  
-    try {
-      // const value=await AsyncStorage.getItem('@FlutterSharedPreferences:data');
-      // console.log('读取的flutter数据信息',value);
-      // const filePath = RNFS.DocumentDirectoryPath + "/data.json";
-      // const defaultPath = (Platform.OS === 'ios' ? RNFS.MainBundlePath : RNFS.DocumentDirectoryPath) + '/data';
-      // // 读取文件内容
-      // const fileContent = await RNFS.readFile(filePath);
-      // // 解析 JSON 数据
-      // const jsonData = JSON.parse(fileContent);
-      // console.log("读取的数据信息", jsonData);
-
-      // let params = {
-      //   page: page,
-      //   pageSize: pageSize,
-      //   chain: "mvc",
-      //   codehash: myObject.codehash,
-      //   genesis: myObject.genesis,
-      // };
-  
-      // let url =
-      //   BASE_METALET_URL +
-      //   "/aggregation/v2/app/show/nft/" +
-      //   mvcAddress +
-      //   "/details";
-  
-      // let data: RootMvcGenesisBeanObject = await get(url, false, params);
-
-
-      const data=await fetchMvcNftSerList(mvcAddress,myObject.codehash,myObject.genesis);
-      // console.log("data",data);
-      
-
-      // if (data.data.results.items != null) {
-      if (data!= null) {
-        setGenesisNftList(data);
-      }
-  
-    } catch (e) {
-      console.log("读取数据信息错误", e);
-    }
-  }
-
-  const DetailItmeList = ({ index, item }) => {
-    // let imageUrl = getShowImageUrl(item.nftIcon!);
-    let imageUrl = getShowImageUrl(item.icon!);
-    // console.log("imageUrl",imageUrl)
+  const renderNftItem = ({ item }: ListRenderItemInfo<MvcNftDetail>) => {
+    const imageUrl = getShowImageUrl(item.icon!);
     return (
       <TouchableWithoutFeedback
         onPress={() => {
@@ -99,7 +107,6 @@ export default function MvcNftListPage({ props, route }) {
               fontSize: 12,
             }}
           >
-            {/* #{item.nftTokenIndex} */}
             #{item.tokenIndex}
           </Text>
           <Text
@@ -120,17 +127,24 @@ export default function MvcNftListPage({ props, route }) {
   return (
     <SafeAreaView style={{ flex: 1 }}>
       <TitleBar />
-      <View style={{ justifyContent: "center" }}>
-        <View style={{ flexDirection: "row" }}>
-          {/* <View style={{flex:1}}/> */}
+      <View style={{ flex: 1, justifyContent: "center" }}>
+        <View style={{ flex: 1, flexDirection: "row" }}>
           <FlatList
-            keyExtractor={(item, index) => index.toString()}
+            keyExtractor={(item) => `${item.txId}:${item.txIndex}`}
             data={genesisNftList}
-            renderItem={DetailItmeList}
+            renderItem={renderNftItem}
             numColumns={3}
-            style={{ marginLeft: 20 }}
+            style={{ flex: 1, marginLeft: 20 }}
+            refreshing={refreshing}
+            onRefresh={() => void loadNftPage(true)}
+            onEndReached={() => void loadNftPage()}
+            onEndReachedThreshold={0.4}
+            ListFooterComponent={
+              loadingMore ? (
+                <ActivityIndicator style={{ marginVertical: 16 }} />
+              ) : null
+            }
           />
-          <View style={{ flex: 1 }} />
         </View>
       </View>
     </SafeAreaView>
