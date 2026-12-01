@@ -2,6 +2,7 @@ import { Buffer } from "buffer";
 import CryptoJS from "crypto-js";
 import { getNetwork } from "@/lib/network";
 import { parseLocalTransaction } from "./metadata";
+import { assertSupportedMvcTxVersion } from "./mvcTxVersion";
 import { BN, TxComposer, mvc } from "meta-contract";
 import { Chain } from "@metalet/utxo-wallet-service";
 import { type MvcUtxo, fetchUtxos } from "@/queries/utxos";
@@ -120,6 +121,7 @@ export const signTransaction = async (
       mvc.crypto.Signature.SIGHASH_ALL | mvc.crypto.Signature.SIGHASH_FORKID;
 
   const tx = new mvc.Transaction(txHex);
+  assertSupportedMvcTxVersion(tx);
 
   let sighash = mvc.Transaction.Sighash.sighash(
     tx,
@@ -174,12 +176,15 @@ export const signTransactions = async (
   const toSignTransactionsWithDependsOn: (ToSignTransaction & {
     dependsOn?: number;
   })[] = [];
-  const txids = toSignTransactions.map(
-    (tx) => new mvc.Transaction(tx.txHex).id
-  );
+  const parsedTransactions = toSignTransactions.map((toSign) => {
+    const tx = new mvc.Transaction(toSign.txHex);
+    assertSupportedMvcTxVersion(tx);
+    return tx;
+  });
+  const txids = parsedTransactions.map((tx) => tx.id);
   for (let i = 0; i < toSignTransactions.length; i++) {
-    const { txHex, inputIndex } = toSignTransactions[i];
-    const tx = new mvc.Transaction(txHex);
+    const { inputIndex } = toSignTransactions[i];
+    const tx = parsedTransactions[i];
     const prevTxId = tx.inputs[inputIndex].prevTxId.toString("hex");
     if (txids.includes(prevTxId)) {
       toSignTransactionsWithDependsOn.push({
@@ -206,6 +211,7 @@ export const signTransactions = async (
     }
 
     const tx = new mvc.Transaction(txHex);
+    assertSupportedMvcTxVersion(tx);
 
     // find out if this transaction depends on previous ones
     // if so, we need to update the prevTxId of the current one
