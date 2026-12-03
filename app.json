@@ -2,7 +2,7 @@
   "expo": {
     "name": "Metalet",
     "slug": "Metalet",
-    "version": "3.6.0",
+    "version": "3.6.1",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
@@ -15,7 +15,7 @@
       "**/*"
     ],
     "ios": {
-      "buildNumber": "98",
+      "buildNumber": "99",
       "supportsTablet": true,
       "bundleIdentifier": "com.metalet.swallet",
       "infoPlist": {
@@ -33,7 +33,7 @@
         "backgroundColor": "#ffffff"
       },
       "package": "com.metalet.utxowallet",
-      "versionCode": 98,
+      "versionCode": 99,
       "permissions": [
         "android.permission.CAMERA"
       ]
