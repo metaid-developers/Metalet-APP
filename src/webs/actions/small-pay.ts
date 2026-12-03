@@ -64,8 +64,13 @@ export async function process(params: any, host: string) {
       AutoPaymentListKey,
       { defaultValue: [] }
     );
+    const normalizedHost = String(host || "").trim().toLowerCase();
     const autoPaymentList = Array.isArray(list) ? list : [];
-    if (!autoPaymentList.some((item) => item.host === host)) {
+    if (
+      !autoPaymentList.some(
+        (item) => String(item?.host || "").trim().toLowerCase() === normalizedHost
+      )
+    ) {
       return {
         status: "error",
         message: "Auto payment not approved for this host",

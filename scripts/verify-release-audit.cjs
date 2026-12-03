@@ -132,10 +132,13 @@ const WalletUtils = require(path.join(repoRoot, 'src/utils/WalletUtils.ts'));
 const btcSendEngine = require(path.join(repoRoot, 'src/wallet/btcSendEngine.ts'));
 const DogeModule = require(path.join(repoRoot, 'src/wallet/DogeCoinWallet.ts'));
 const urlSecurity = require(path.join(repoRoot, 'src/webs/utils/urlSecurity.ts'));
+const dappBridge = require(path.join(repoRoot, 'src/webs/utils/dappBridge.ts'));
+const componentAModule = require(path.join(repoRoot, 'src/webs/components/ComponentA.tsx'));
 const psbtDetailModule = require(path.join(repoRoot, 'src/webs/commons/PsbtDetail.tsx'));
 const ecdhAction = require(path.join(repoRoot, 'src/webs/actions/common/ecdh.ts'));
 const smallPayAction = require(path.join(repoRoot, 'src/webs/actions/small-pay.ts'));
 const autoPaymentConsts = require(path.join(repoRoot, 'src/webs/actions/auto-payment.ts'));
+const autoPaymentStatusAction = require(path.join(repoRoot, 'src/webs/actions/auto-payment-status.ts'));
 
 const bitcoin = require('bitcoinjs-lib');
 const { BtcWallet, AddressType, CoinType } = require('@metalet/utxo-wallet-sdk');
@@ -740,6 +743,110 @@ async function runAll() {
     assert.strictEqual(legacySummary.totalInput, 100000);
     assert.strictEqual(legacySummary.fee, builtLegacy.fee);
     assert.strictEqual(legacySummary.inputs[0].address, legacyWallet.getAddress());
+  });
+
+  console.log('\n=== 6. DApp Bridge Compatibility Regressions (metaid.market & show.now) ===');
+
+  await test('Preserves string, array, primitive, and plain-object DApp params without clobbering', async () => {
+    // String param: metaid.market calls window.metaidwallet.btc.signMessage(challengeString)
+    const challenge = 'Welcome to MetaID Market! Nonce: 123456';
+    assert.strictEqual(dappBridge.normalizeDappParams(challenge), challenge);
+    assert.strictEqual(dappBridge.normalizeDappParams('BTC'), 'BTC');
+    assert.strictEqual(dappBridge.normalizeDappParams('livenet'), 'livenet');
+    assert.strictEqual(dappBridge.normalizeDappParams(42), 42);
+    assert.strictEqual(dappBridge.normalizeDappParams(false), false);
+
+    // Array param must stay an Array (not { "0": ..., "1": ... })
+    const arr = [{ txComposer: 'abc' }, { txComposer: 'def' }];
+    const normalizedArr = dappBridge.normalizeDappParams(arr);
+    assert(Array.isArray(normalizedArr), 'Array params must stay an Array');
+    assert.notStrictEqual(normalizedArr, arr, 'Array params should be shallow-copied');
+    assert.deepStrictEqual(normalizedArr, arr);
+
+    // Plain object param is shallow-copied; null/undefined defaults to {}
+    const obj = { psbtHex: 'deadbeef', options: { autoFinalized: true } };
+    const normalizedObj = dappBridge.normalizeDappParams(obj);
+    assert.notStrictEqual(normalizedObj, obj);
+    assert.deepStrictEqual(normalizedObj, obj);
+    assert.deepStrictEqual(dappBridge.normalizeDappParams(undefined), {});
+    assert.deepStrictEqual(dappBridge.normalizeDappParams(null), {});
+
+    // Connect icon attachment handles both object and non-object params safely
+    assert.deepStrictEqual(
+      dappBridge.attachConnectIcon({ logo: 'https://metaid.market/logo.png' }, 'https://metaid.market/favicon.ico'),
+      { logo: 'https://metaid.market/logo.png', icon: 'https://metaid.market/favicon.ico' }
+    );
+    assert.deepStrictEqual(
+      dappBridge.attachConnectIcon('unexpected-string', 'https://metaid.market/favicon.ico'),
+      { icon: 'https://metaid.market/favicon.ico' }
+    );
+
+    // Real BtcWallet.signMessage works with the normalized challenge string
+    const btcWallet = new BtcWallet({
+      coinType: CoinType.BTC,
+      addressType: AddressType.NativeSegwit,
+      addressIndex: 0,
+      network: 'livenet',
+      mnemonic: TEST_MNEMONIC,
+    });
+    const sig = btcWallet.signMessage(dappBridge.normalizeDappParams(challenge), 'base64');
+    assert.strictEqual(typeof sig, 'string');
+    assert(sig.length > 40, 'Expected non-empty base64 BTC message signature');
+
+    // ComponentA displays string message in Request Details and does not crash on arrays/null
+    const strDetails = componentAModule.extractReadableDetails(challenge);
+    assert.strictEqual(strDetails.length, 1);
+    assert.strictEqual(strDetails[0].label, 'Message');
+    assert.strictEqual(strDetails[0].value, challenge);
+    assert.deepStrictEqual(componentAModule.extractReadableDetails(['a', 'b']), []);
+    assert.deepStrictEqual(componentAModule.extractReadableDetails(null), []);
+  });
+
+  await test('Restores v3.5.10 DApp UX (no PIN gate, no query connect block, ECDH query, cancel/error shape)', async () => {
+    // ECDH always runs as silent query (matching v3.5.10 & idchat 5s timeout)
+    assert.strictEqual(dappBridge.resolveEffectiveActionType('ECDH', 'authorize'), 'query');
+    assert.strictEqual(dappBridge.resolveEffectiveActionType('Pay', 'authorize'), 'authorize');
+
+    // Cancel & error responses must NOT carry `error` so inject.js resolves { status } as in v3.5.10
+    const cancelRes = dappBridge.buildCancelResponse();
+    assert.deepStrictEqual(cancelRes, { status: 'canceled' });
+    assert.strictEqual('error' in cancelRes, false);
+
+    const errRes = dappBridge.buildErrorResponse('Insufficient funds');
+    assert.deepStrictEqual(errRes, { status: 'Insufficient funds', info: 'Insufficient funds' });
+    assert.strictEqual('error' in errRes, false);
+
+    // WebsPage source must not enforce DApp PIN modal or query connection gate
+    const websPageSrc = fs.readFileSync(path.join(repoRoot, 'src/webs/WebsPage.tsx'), 'utf8');
+    assert(!websPageSrc.includes('PIN_REQUIRED_AUTHORIZE_ACTIONS'), 'DApp PIN gate should be removed');
+    assert(!websPageSrc.includes('CONNECTION_REQUIRED_QUERIES'), 'Query connection gate should be removed');
+    assert(!websPageSrc.includes('<VerifyModal'), 'WebsPage must not render VerifyModal');
+    assert(websPageSrc.includes('extractTrustedHostFromUrl'), 'WebsPage must retain trusted-host extraction');
+
+    // Navigation URL guard allows about:blank & http(s) while still blocking dangerous schemes
+    assert.strictEqual(urlSecurity.isAllowedNavigationUrl('https://metaid.market/'), true);
+    assert.strictEqual(urlSecurity.isAllowedNavigationUrl('about:blank'), true);
+    assert.strictEqual(urlSecurity.isAllowedNavigationUrl('javascript:alert(1)'), false);
+    assert.strictEqual(urlSecurity.isAllowedNavigationUrl('file:///etc/passwd'), false);
+    assert.strictEqual(urlSecurity.isAllowedNavigationUrl('intent://scan/#Intent;end'), false);
+  });
+
+  await test('Matches legacy mixed-case AutoPayment hosts case-insensitively in SmallPay & AutoPaymentStatus', async () => {
+    const storage = AsyncStorageUtilModule.createStorage();
+    await storage.set(autoPaymentConsts.EnabledAutoPaymentKey, true);
+    await storage.set(autoPaymentConsts.AutoPaymentListKey, [{ host: 'Show.Now' }]);
+    await storage.set(autoPaymentConsts.AutoPaymentHistoryKey, []);
+    await storage.set(autoPaymentConsts.AutoPaymentAmountKey, 10000);
+    mockSmallPayTxCost = 1000;
+
+    const status = await autoPaymentStatusAction.process('', 'show.now');
+    assert.strictEqual(status.isApproved, true);
+
+    const spRes = await smallPayAction.process(
+      { transactions: [{ txComposer: 'tx_case_test' }] },
+      'show.now'
+    );
+    assert(Array.isArray(spRes.payedTransactions), `Expected SmallPay approval, got ${JSON.stringify(spRes)}`);
   });
 
   console.log(`\nALL ${passed} RELEASE AUDIT VERIFICATION SUITES PASSED!`);

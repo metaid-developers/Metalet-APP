@@ -24,16 +24,19 @@ export async function process({ logo }: { logo?: string }, host: string) {
     AutoPaymentListKey,
     { defaultValue: [] }
   );
+  const normalizedHost = String(host || "").trim().toLowerCase();
   const autoPaymentList = Array.isArray(list) ? [...list] : [];
   const cleanLogo = sanitizeDappIconUrl(logo);
-  const existingIdx = autoPaymentList.findIndex((item) => item.host === host);
+  const existingIdx = autoPaymentList.findIndex(
+    (item) => String(item?.host || "").trim().toLowerCase() === normalizedHost
+  );
   if (existingIdx >= 0) {
     autoPaymentList[existingIdx] = {
-      host,
+      host: normalizedHost,
       logo: cleanLogo || autoPaymentList[existingIdx].logo,
     };
   } else {
-    autoPaymentList.push({ logo: cleanLogo, host });
+    autoPaymentList.push({ logo: cleanLogo, host: normalizedHost });
   }
   await storage.set(AutoPaymentListKey, autoPaymentList);
   return {

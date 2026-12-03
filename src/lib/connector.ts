@@ -45,20 +45,23 @@ connector.connect = async function (accountId, host, logo?: string) {
 
 connector.isConnected = async function (accountId, host) {
   const connections = await getConnections();
-  // console.log("connections", JSON.stringify(connections));
-
   const accountConnections = connections[accountId] || {};
-  // console.log("accountConnections----", JSON.stringify(accountConnections));
-  // console.log("accountConnections[host] ", JSON.stringify(accountConnections[host]));
-  
-  
-  return !!accountConnections[host];
+  if (accountConnections[host]) return true;
+  const normalizedHost = String(host || "").trim().toLowerCase();
+  return Object.keys(accountConnections).some(
+    (k) => String(k || "").trim().toLowerCase() === normalizedHost
+  );
 };
 
 connector.disconnect = async function (accountId, host) {
   const connections = await getConnections();
   const accountConnections = connections[accountId] || {};
-  delete accountConnections[host];
+  const normalizedHost = String(host || "").trim().toLowerCase();
+  for (const key of Object.keys(accountConnections)) {
+    if (String(key || "").trim().toLowerCase() === normalizedHost) {
+      delete accountConnections[key];
+    }
+  }
   connections[accountId] = accountConnections;
   await storage.set(CONNECTIONS_KEY, connections);
 };

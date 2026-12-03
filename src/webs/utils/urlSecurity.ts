@@ -83,6 +83,14 @@ export function extractTrustedHostFromUrl(
   }
 }
 
+export function isAllowedNavigationUrl(rawUrl: string | undefined | null): boolean {
+  if (!rawUrl || typeof rawUrl !== "string") return false;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return false;
+  if (trimmed.toLowerCase() === "about:blank") return true;
+  return isAllowedWebViewUrl(trimmed);
+}
+
 export function sanitizeDappIconUrl(
   iconUrl: string | undefined | null
 ): string {

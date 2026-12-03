@@ -26,7 +26,6 @@ import {
   CircleAvatarLetter,
   LoadingModal,
   ToastView,
-  VerifyModal,
 } from "@/constant/Widget";
 import { LinearGradient } from "expo-linear-gradient";
 import MaskedView from "@react-native-masked-view/masked-view";
@@ -42,60 +41,29 @@ import {
   no_notice_key,
 } from "@/utils/AsyncStorageUtil";
 import { useFocusEffect } from "@react-navigation/native";
-import connector from "@/lib/connector";
-import { getCurrentAccountId } from "@/lib/account";
 import {
   extractTrustedHostFromUrl,
+  isAllowedNavigationUrl,
   isAllowedWebViewUrl,
   normalizeDappUrl,
   sanitizeDappIconUrl,
 } from "./utils/urlSecurity";
+import {
+  attachConnectIcon,
+  buildCancelResponse,
+  buildErrorResponse,
+  normalizeDappParams,
+  resolveEffectiveActionType,
+} from "./utils/dappBridge";
 
 interface Message {
   host: string;
   icon: string;
   nonce: string;
   channel: "to-metaidwallet";
-  params: Record<string, unknown>;
+  params: unknown;
   action: `${string}-${ActionType}`;
 }
-
-// Queries that access wallet balances, UTXOs, extended pubkeys, or payment/key operations require prior connection.
-const CONNECTION_REQUIRED_QUERIES = new Set([
-  "GetXPublicKey",
-  "GetPKHByPath",
-  "GetUtxos",
-  "GetBTCUtxos",
-  "GetBalance",
-  "GetBTCBalance",
-  "GetTokenBalance",
-  "AddSafeUtxo",
-  "SmallPay",
-  "PushPsbt",
-  "SaveBase64Image",
-]);
-
-// High-risk authorize actions that spend funds, sign transactions/PSBTs, or grant auto-payment require PIN check.
-const PIN_REQUIRED_AUTHORIZE_ACTIONS = new Set([
-  "SignBTCPsbt",
-  "BTCTransfer",
-  "Transfer",
-  "TokenTransfer",
-  "Pay",
-  "SignTransaction",
-  "SignTransactions",
-  "UnlockP2PKHInput",
-  "SignPartialTx",
-  "Inscribe",
-  "MRC20Deploy",
-  "MRC20Mint",
-  "MRC20Transfer",
-  "MRC20TransferWithInscribe",
-  "TransferNFT",
-  "AutoPayment",
-  "Merge",
-  "EciesDecrypt",
-]);
 
 export default function WebsPage(props) {
   const [canGoBack, setCanGoBack] = useState(false);
@@ -113,13 +81,12 @@ export default function WebsPage(props) {
   const [descriptions, setDescriptions] = useState<string[]>([]);
   const [actionMsg, setActionMsg] = useState<Message>();
   const [modalVisible, setModalVisible] = useState(false);
-  const [isShowDappVerify, setIsShowDappVerify] = useState(false);
   const [needEstimated, setNeedEstimated] = useState(false);
   const [isFocusEdit, setIsFocusEdit] = useState(false);
   const [componentInfo, setComponentInfo] = useState<{
-    params: Record<string, unknown>;
+    params: unknown;
     component: ComponentType<{
-      params: object;
+      params: any;
       ref?: React.MutableRefObject<any>;
     }>;
   } | null>(null);
@@ -223,30 +190,17 @@ export default function WebsPage(props) {
       ...rawMessage,
       host: trustedHost,
       icon: safeIcon,
-      params:
-        rawMessage.params && typeof rawMessage.params === "object"
-          ? { ...rawMessage.params }
-          : {},
+      params: normalizeDappParams(rawMessage.params),
     };
 
-    let [rawActionName, actionType] = message.action.split("-") as [
+    const [rawActionName, rawActionType] = message.action.split("-") as [
       string,
       ActionType | string
     ];
-
-    const accountId = await getCurrentAccountId();
-    const isSiteConnected = accountId
-      ? await connector.isConnected(accountId, trustedHost)
-      : false;
-
-    // ECDH: only allow silent MetaID m/100' ECDH if this exact host is already connected by the user;
-    // otherwise require explicit user authorization modal first.
-    if (rawActionName === "ECDH") {
-      actionType = isSiteConnected ? ActionType.Query : ActionType.Authorize;
-    }
+    const actionType = resolveEffectiveActionType(rawActionName, rawActionType);
 
     if (rawActionName === "Connect") {
-      message.params.icon = safeIcon;
+      message.params = attachConnectIcon(message.params, safeIcon);
     }
 
     if (actionType === ActionType.Authorize) {
@@ -269,13 +223,6 @@ export default function WebsPage(props) {
         });
       }
     } else if (actionType === ActionType.Query) {
-      if (CONNECTION_REQUIRED_QUERIES.has(rawActionName) && !isSiteConnected) {
-        replyToDapp(message.nonce, {
-          error: "Wallet is not connected to this site",
-        });
-        return;
-      }
-
       try {
         const { process } = actionDispatcher(rawActionName, ActionType.Query);
         const data = await process(message.params, trustedHost);
@@ -293,24 +240,15 @@ export default function WebsPage(props) {
 
   const cancelAction = () => {
     if (actionMsg?.nonce) {
-      replyToDapp(actionMsg.nonce, {
-        status: "canceled",
-        error: "User rejected the request",
-      });
+      replyToDapp(actionMsg.nonce, buildCancelResponse());
     }
-    setIsShowDappVerify(false);
     setModalVisible(false);
   };
 
   const errorAction = (errorMessage: string) => {
     if (actionMsg?.nonce) {
-      replyToDapp(actionMsg.nonce, {
-        status: errorMessage,
-        info: errorMessage,
-        error: errorMessage,
-      });
+      replyToDapp(actionMsg.nonce, buildErrorResponse(errorMessage));
     }
-    setIsShowDappVerify(false);
     setModalVisible(false);
   };
 
@@ -354,11 +292,6 @@ export default function WebsPage(props) {
         ToastView({ text: msg, type: "error", time: 3000 });
         errorAction(msg);
       }
-      return;
-    }
-
-    if (PIN_REQUIRED_AUTHORIZE_ACTIONS.has(rawActionName)) {
-      setIsShowDappVerify(true);
       return;
     }
 
@@ -412,21 +345,9 @@ export default function WebsPage(props) {
           }}
         />
 
-        {/* Wallet PIN check before executing sensitive DApp spending/signing actions */}
-        <VerifyModal
-          isShow={isShowDappVerify}
-          eventCancel={() => {
-            setIsShowDappVerify(false);
-          }}
-          event={() => {
-            setIsShowDappVerify(false);
-            executeConfirmedAuthorize();
-          }}
-        />
-
         <Modal
           animationType="slide"
-          visible={modalVisible && !isShowDappVerify}
+          visible={modalVisible}
           onRequestClose={cancelAction}
         >
           <SafeAreaView
@@ -851,7 +772,7 @@ export default function WebsPage(props) {
             ref={webViewRef}
             source={{ uri }}
             onError={onError}
-            allowFileAccess={false}
+            allowFileAccess={true}
             allowFileAccessFromFileURLs={false}
             allowUniversalAccessFromFileURLs={false}
             javaScriptEnabled={true}
@@ -860,9 +781,9 @@ export default function WebsPage(props) {
             scrollEnabled={true}
             nestedScrollEnabled={true}
             cacheEnabled={true}
-            javaScriptCanOpenWindowsAutomatically={false}
+            javaScriptCanOpenWindowsAutomatically={true}
             onShouldStartLoadWithRequest={(request) => {
-              return isAllowedWebViewUrl(request.url);
+              return isAllowedNavigationUrl(request.url);
             }}
             onMessage={(e) => {
               try {
@@ -877,7 +798,7 @@ export default function WebsPage(props) {
             }
             androidLayerType="hardware"
             onNavigationStateChange={handleNavigationStateChange}
-            originWhitelist={["https://*", "http://*"]}
+            originWhitelist={["https://*", "http://*", "about:blank"]}
           />
         )}
       </SafeAreaView>

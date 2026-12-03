@@ -7,34 +7,47 @@ interface DetailRow {
   value: string;
 }
 
-function extractReadableDetails(rawParams: Record<string, any> | undefined): DetailRow[] {
-  if (!rawParams || typeof rawParams !== "object") return [];
+export function extractReadableDetails(rawParams: unknown): DetailRow[] {
+  if (typeof rawParams === "string") {
+    const trimmed = rawParams.trim();
+    if (!trimmed) return [];
+    return [
+      {
+        label: "Message",
+        value: trimmed.length > 300 ? `${trimmed.slice(0, 300)}...` : trimmed,
+      },
+    ];
+  }
+  if (!rawParams || typeof rawParams !== "object" || Array.isArray(rawParams)) {
+    return [];
+  }
+  const paramsObj = rawParams as Record<string, any>;
   const rows: DetailRow[] = [];
 
-  if (typeof rawParams.toAddress === "string" && rawParams.toAddress) {
-    rows.push({ label: "Recipient", value: rawParams.toAddress });
+  if (typeof paramsObj.toAddress === "string" && paramsObj.toAddress) {
+    rows.push({ label: "Recipient", value: paramsObj.toAddress });
   }
-  if (typeof rawParams.recipient === "string" && rawParams.recipient) {
-    rows.push({ label: "Recipient", value: rawParams.recipient });
+  if (typeof paramsObj.recipient === "string" && paramsObj.recipient) {
+    rows.push({ label: "Recipient", value: paramsObj.recipient });
   }
-  if (typeof rawParams.address === "string" && rawParams.address) {
-    rows.push({ label: "Address", value: rawParams.address });
+  if (typeof paramsObj.address === "string" && paramsObj.address) {
+    rows.push({ label: "Address", value: paramsObj.address });
   }
 
-  if (rawParams.satoshis !== undefined && rawParams.satoshis !== null) {
-    const sats = Number(rawParams.satoshis);
+  if (paramsObj.satoshis !== undefined && paramsObj.satoshis !== null) {
+    const sats = Number(paramsObj.satoshis);
     rows.push({
       label: "Amount",
       value: Number.isFinite(sats)
         ? `${prettifyBalance(sats, "BTC")} (${sats} sats)`
-        : String(rawParams.satoshis),
+        : String(paramsObj.satoshis),
     });
-  } else if (rawParams.amount !== undefined && rawParams.amount !== null) {
-    rows.push({ label: "Amount", value: String(rawParams.amount) });
+  } else if (paramsObj.amount !== undefined && paramsObj.amount !== null) {
+    rows.push({ label: "Amount", value: String(paramsObj.amount) });
   }
 
-  if (Array.isArray(rawParams.receivers) && rawParams.receivers.length > 0) {
-    rawParams.receivers.slice(0, 5).forEach((r: any, idx: number) => {
+  if (Array.isArray(paramsObj.receivers) && paramsObj.receivers.length > 0) {
+    paramsObj.receivers.slice(0, 5).forEach((r: any, idx: number) => {
       if (r && typeof r === "object") {
         const addr = r.address
           ? r.address.length > 18
@@ -47,45 +60,45 @@ function extractReadableDetails(rawParams: Record<string, any> | undefined): Det
         });
       }
     });
-    if (rawParams.receivers.length > 5) {
+    if (paramsObj.receivers.length > 5) {
       rows.push({
         label: "More Receivers",
-        value: `+${rawParams.receivers.length - 5} more`,
+        value: `+${paramsObj.receivers.length - 5} more`,
       });
     }
   }
 
-  if (typeof rawParams.tick === "string" && rawParams.tick) {
-    rows.push({ label: "Token Tick", value: rawParams.tick });
+  if (typeof paramsObj.tick === "string" && paramsObj.tick) {
+    rows.push({ label: "Token Tick", value: paramsObj.tick });
   }
-  if (typeof rawParams.tokenName === "string" && rawParams.tokenName) {
-    rows.push({ label: "Token", value: rawParams.tokenName });
+  if (typeof paramsObj.tokenName === "string" && paramsObj.tokenName) {
+    rows.push({ label: "Token", value: paramsObj.tokenName });
   }
-  if (typeof rawParams.mrc20Id === "string" && rawParams.mrc20Id) {
+  if (typeof paramsObj.mrc20Id === "string" && paramsObj.mrc20Id) {
     rows.push({
       label: "MRC20 ID",
       value:
-        rawParams.mrc20Id.length > 20
-          ? prettifyAddress(rawParams.mrc20Id, 8)
-          : rawParams.mrc20Id,
+        paramsObj.mrc20Id.length > 20
+          ? prettifyAddress(paramsObj.mrc20Id, 8)
+          : paramsObj.mrc20Id,
     });
   }
-  if (typeof rawParams.genesis === "string" && rawParams.genesis) {
+  if (typeof paramsObj.genesis === "string" && paramsObj.genesis) {
     rows.push({
       label: "Genesis",
       value:
-        rawParams.genesis.length > 20
-          ? prettifyAddress(rawParams.genesis, 8)
-          : rawParams.genesis,
+        paramsObj.genesis.length > 20
+          ? prettifyAddress(paramsObj.genesis, 8)
+          : paramsObj.genesis,
     });
   }
 
-  if (Array.isArray(rawParams.transactions)) {
+  if (Array.isArray(paramsObj.transactions)) {
     rows.push({
       label: "Transactions",
-      value: `${rawParams.transactions.length} transaction(s)`,
+      value: `${paramsObj.transactions.length} transaction(s)`,
     });
-    const firstMsg = rawParams.transactions.find(
+    const firstMsg = paramsObj.transactions.find(
       (t: any) => typeof t?.message === "string" && t.message
     )?.message;
     if (firstMsg) {
@@ -96,15 +109,15 @@ function extractReadableDetails(rawParams: Record<string, any> | undefined): Det
     }
   }
 
-  if (typeof rawParams.message === "string" && rawParams.message) {
-    const msg = rawParams.message;
+  if (typeof paramsObj.message === "string" && paramsObj.message) {
+    const msg = paramsObj.message;
     rows.push({
       label: "Message",
       value: msg.length > 300 ? `${msg.slice(0, 300)}...` : msg,
     });
   }
-  if (typeof rawParams.text === "string" && rawParams.text) {
-    const txt = rawParams.text;
+  if (typeof paramsObj.text === "string" && paramsObj.text) {
+    const txt = paramsObj.text;
     rows.push({
       label: "Message",
       value: txt.length > 300 ? `${txt.slice(0, 300)}...` : txt,
@@ -112,23 +125,23 @@ function extractReadableDetails(rawParams: Record<string, any> | undefined): Det
   }
 
   const feeRate =
-    rawParams.feeRate ?? rawParams.options?.feeRate ?? rawParams.feeb;
+    paramsObj.feeRate ?? paramsObj.options?.feeRate ?? paramsObj.feeb;
   if (feeRate !== undefined && feeRate !== null && feeRate !== "") {
     rows.push({ label: "Fee Rate", value: `${feeRate}` });
   }
 
-  if (typeof rawParams.network === "string" && rawParams.network) {
-    rows.push({ label: "Target Network", value: rawParams.network });
+  if (typeof paramsObj.network === "string" && paramsObj.network) {
+    rows.push({ label: "Target Network", value: paramsObj.network });
   }
 
-  if (typeof rawParams.externalPubKey === "string" && rawParams.externalPubKey) {
+  if (typeof paramsObj.externalPubKey === "string" && paramsObj.externalPubKey) {
     rows.push({
       label: "Derivation Path",
-      value: String(rawParams.path || "m/100'/0'/0'/0/0"),
+      value: String(paramsObj.path || "m/100'/0'/0'/0/0"),
     });
     rows.push({
       label: "Peer Public Key",
-      value: prettifyAddress(rawParams.externalPubKey, 8),
+      value: prettifyAddress(paramsObj.externalPubKey, 8),
     });
   }
 
@@ -140,7 +153,7 @@ export default ({
   params,
 }: {
   children?: React.ReactNode;
-  params?: Record<string, any>;
+  params?: unknown;
 }) => {
   const detailRows = useMemo(() => extractReadableDetails(params), [params]);
 

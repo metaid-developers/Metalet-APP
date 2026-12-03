@@ -8,12 +8,14 @@ export async function process(params:string,host: string ) {
   const isEnabled = await storage.get(EnabledAutoPaymentKey, { defaultValue: true })
   const list: { logo?: string; host: string }[] = await storage.get(AutoPaymentListKey, { defaultValue: [] })
   const autoPaymentAmount = await storage.get(AutoPaymentAmountKey, { defaultValue: 10000 })
-  const autoPaymentList = list ?? []
+  const normalizedHost = String(host || "").trim().toLowerCase();
+  const autoPaymentList = Array.isArray(list) ? list : [];
   return {
     isEnabled: isEnabled,
-    isApproved: autoPaymentList.some((item) => item.host === host),
-    // isApproved: true,
+    isApproved: autoPaymentList.some(
+      (item) => String(item?.host || "").trim().toLowerCase() === normalizedHost
+    ),
     autoPaymentAmount: autoPaymentAmount,
-  }
+  };
 }
 
