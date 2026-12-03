@@ -87,10 +87,7 @@ function getRandomBytesSafe(length: number): Uint8Array {
     globalThis.crypto.getRandomValues(out);
     return out;
   }
-  // Node test fallback
-  // eslint-disable-next-line @typescript-eslint/no-var-requires
-  const nodeCrypto = require("crypto");
-  return new Uint8Array(nodeCrypto.randomBytes(length));
+  throw new Error("Secure random byte generator unavailable");
 }
 
 function bytesToHex(bytes: Uint8Array): string {
